@@ -20,8 +20,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # Pinned, like Cargo.lock: a new Rust or library release must never break the
+      # build by itself. Raise it on purpose, together with `cargo update`.
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@1.95.0
         with:
           components: rustfmt, clippy
 
@@ -37,7 +39,7 @@ jobs:
         run: cargo fmt --check
 
       - name: Clippy (deny warnings)
-        run: cargo clippy --all-targets -- -D warnings
+        run: cargo clippy --locked --all-targets -- -D warnings
 
       - name: Tests
-        run: cargo test
+        run: cargo test --locked
