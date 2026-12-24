@@ -852,6 +852,7 @@ mod pasteboard_tests {
     use objc::rc::autoreleasepool;
     use objc::runtime::{BOOL, NO};
     use objc::{class, msg_send, sel, sel_impl};
+    use parking_lot::{Mutex, MutexGuard};
 
     use super::pasteboard::{change_count, Snapshot};
     use super::{finish_clipboard, PasteOutcome};
@@ -861,14 +862,20 @@ mod pasteboard_tests {
 
     type Items = Vec<Vec<(String, Vec<u8>)>>;
 
-    struct TestBoard(id);
+    /// AppKit can crash when several test threads use pasteboards at once, so only one
+    /// `TestBoard` exists at a time.
+    struct TestBoard(id, #[allow(dead_code)] MutexGuard<'static, ()>);
+
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
     impl TestBoard {
         fn new(items: &Items) -> Self {
-            let board = Self(unsafe {
+            let turn = ONE_AT_A_TIME.lock();
+            let board: id = unsafe {
                 let board: id = msg_send![class!(NSPasteboard), pasteboardWithUniqueName];
                 msg_send![board, retain]
-            });
+            };
+            let board = Self(board, turn);
             board.write(items);
             board
         }

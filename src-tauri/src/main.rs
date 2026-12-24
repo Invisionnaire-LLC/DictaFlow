@@ -627,8 +627,7 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
         .unwrap_or_default();
 
     TrayIconBuilder::with_id("main")
-        .icon(Image::from_bytes(TRAY_ICON_BYTES)?)
-        .icon_as_template(true)
+        .icon_templated(Image::from_bytes(TRAY_ICON_BYTES)?)
         .tooltip(tray_tooltip(&hotkey))
         .menu(&menu)
         .on_menu_event(|app, event| {
@@ -719,6 +718,9 @@ fn build_hud(app: &AppHandle) -> tauri::Result<()> {
         .resizable(false)
         .skip_taskbar(true)
         .focused(false)
+        // On Windows, showing the pill would otherwise take focus from the app being
+        // dictated into.
+        .focusable(!cfg!(target_os = "windows"))
         .shadow(false)
         .build()?;
 
