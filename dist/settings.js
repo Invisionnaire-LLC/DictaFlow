@@ -698,6 +698,7 @@
     // --- Transcription backend ---
 
     const asrLanguageEl = document.getElementById("asrLanguage");
+    const asrTranslateEl = document.getElementById("asrTranslate");
     const asrBackendEl = document.getElementById("asrBackend");
     const asrCloudFieldsEl = document.getElementById("asrCloudFields");
     const asrApiKeyEl = document.getElementById("asrApiKey");
@@ -778,6 +779,12 @@
           model: cfg.backend === "local" ? "" : asrModelEl.value,
           hasKey: !!cfg.has_key,
         };
+        // The local model can't translate. Switching engine can change the language in use.
+        asrTranslateEl.disabled = cfg.backend === "local";
+        asrTranslateEl.textContent = asrTranslateEl.disabled
+          ? "Translate anything → English (needs Groq or OpenAI)"
+          : "Translate anything → English";
+        await loadAsrLanguage();
         refreshAsrFields();
       } catch (err) {
         setAsrMessage(String(err), "err");
@@ -823,7 +830,6 @@
         console.error(err);
       }
     }
-    loadAsrLanguage();
     asrLanguageEl.addEventListener("change", async () => {
       try {
         const saved = await invoke("set_transcription_language", { language: asrLanguageEl.value });

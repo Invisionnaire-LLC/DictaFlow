@@ -80,6 +80,9 @@ echo "== Installed signature =="
 print_signature_summary "$DST"
 tcc_requirement_hint "$DST"
 
+# Leave only the installed app, or Spotlight shows two. A rebuild makes it again.
+rm -rf "$SRC"
+
 open "$DST"
 echo
 echo "Installed: $DST"

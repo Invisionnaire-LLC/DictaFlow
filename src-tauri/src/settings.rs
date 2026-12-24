@@ -160,6 +160,22 @@ fn load_from_disk() -> Settings {
 }
 
 impl Settings {
+    /// The local model can't translate; it returns the original language instead.
+    pub fn can_translate(&self) -> bool {
+        let backend = self.transcription_backend.as_deref().unwrap_or("local");
+        crate::cloud_asr::Backend::parse(backend).is_cloud()
+    }
+
+    /// The language mode in effect. A saved "translate" counts as auto while the local
+    /// model is in use, and comes back when the user returns to a cloud engine.
+    pub fn language_mode(&self) -> LanguageMode {
+        let saved = self.transcription_language.as_deref();
+        match LanguageMode::parse(saved.unwrap_or(DEFAULT_LANGUAGE_MODE)) {
+            LanguageMode::TranslateEnglish if !self.can_translate() => LanguageMode::Auto,
+            mode => mode,
+        }
+    }
+
     /// Cheap clone of the cached settings (no disk read).
     pub fn load() -> Self {
         CACHE.read().clone()
@@ -256,6 +272,28 @@ pub fn set_legacy_transcription_api_key(key: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn translate_needs_a_cloud_engine() {
+        let mode = |backend: Option<&str>, language: &str| {
+            Settings {
+                transcription_backend: backend.map(Into::into),
+                transcription_language: Some(language.into()),
+                ..Default::default()
+            }
+            .language_mode()
+        };
+        for local in [None, Some("local")] {
+            assert_eq!(mode(local, "translate_en"), LanguageMode::Auto);
+            assert_eq!(mode(local, "es"), LanguageMode::Spanish);
+        }
+        for cloud in ["groq", "openai"] {
+            assert_eq!(
+                mode(Some(cloud), "translate_en"),
+                LanguageMode::TranslateEnglish
+            );
+        }
+    }
 
     #[test]
     fn language_mode_parses_known_codes() {

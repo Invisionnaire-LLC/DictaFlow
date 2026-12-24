@@ -26,6 +26,11 @@ is wrong. *By: default.*
 checked at every launch, because hashing 1.5 GB is slow. A failed download starts over instead of
 resuming, and gives up after 30 seconds of silence from the server. *By: default.*
 
+**Translate is offered only with Groq or OpenAI.** OpenAI didn't train the local model
+(large-v3-turbo) to translate, so it returns the original language. With the local engine, a saved
+Translate setting acts as Auto. Groq and OpenAI each translate with only one of their models, so
+that one is used whichever is selected. *By: Adrian.*
+
 ### AI cleanup
 
 **A reply that is cut off, or changes the text too much, is thrown away** and the rules output is
@@ -76,6 +81,9 @@ tray and web view code. Library updates must work with the pinned Rust version:
 
 **On Windows the pill can't take focus.** From Tauri 2.13, showing it would otherwise pull focus from
 the app being dictated into. *By: default.*
+
+**The installer deletes its build copy of the app** after installing, so Spotlight shows only one.
+*By: Adrian.*
 
 **Signing keys are imported for named tools only**, never with `-A`, which lets every app use them.
 *By: default.*

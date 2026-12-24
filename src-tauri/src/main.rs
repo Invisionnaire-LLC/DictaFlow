@@ -543,11 +543,17 @@ fn build_menu<R: Runtime>(
     let history_item = MenuItem::with_id(app, "history", "History…", true, None::<&str>)?;
     let settings_item = MenuItem::with_id(app, "settings", "Settings…", true, None::<&str>)?;
     let quit_item = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
+    let can_translate = settings::Settings::load().can_translate();
+    let translate_label = if can_translate {
+        "Translate"
+    } else {
+        "Translate (needs Groq or OpenAI)"
+    };
     let language_items = [
         (settings::LanguageMode::Auto, "Auto"),
         (settings::LanguageMode::Spanish, "Español (Focus)"),
         (settings::LanguageMode::English, "English (Focus)"),
-        (settings::LanguageMode::TranslateEnglish, "Translate"),
+        (settings::LanguageMode::TranslateEnglish, translate_label),
     ]
     .into_iter()
     .map(|(mode, label)| {
@@ -555,7 +561,7 @@ fn build_menu<R: Runtime>(
             app,
             format!("lang:{}", mode.as_str()),
             label,
-            true,
+            can_translate || !mode.translate_to_english(),
             current_language == mode,
             None::<&str>,
         )
@@ -1869,6 +1875,10 @@ fn set_transcription_config_blocking(
     }) {
         tracing::warn!("could not persist transcription config: {:?}", e);
     }
+    // Translate is only available with a cloud engine.
+    if let Err(e) = refresh_tray_menu(app) {
+        tracing::warn!("could not refresh tray menu: {:?}", e);
+    }
 
     // Free the ~1.5 GB local model when switching to cloud; reload it when going local.
     if parsed.is_cloud() {
@@ -1895,12 +1905,15 @@ fn get_transcription_language() -> String {
 }
 
 #[tauri::command]
-fn set_transcription_language(language: String) -> Result<String, String> {
+fn set_transcription_language(app: AppHandle, language: String) -> Result<String, String> {
     let mode = settings::LanguageMode::parse(&language);
     settings::Settings::update(|s| s.transcription_language = Some(mode.as_str().to_string()))
         .map_err(|e| format!("could not save language: {}", e))?;
     tracing::info!("transcription language set to '{}'", mode.as_str());
-    Ok(mode.as_str().to_string())
+    if let Err(e) = refresh_tray_menu(&app) {
+        tracing::warn!("could not refresh tray menu: {:?}", e);
+    }
+    Ok(get_transcription_language())
 }
 
 #[tauri::command]

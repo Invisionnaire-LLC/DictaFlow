@@ -68,8 +68,8 @@ Under **Settings → Vocabulary**:
 ### Languages
 
 Auto-detect and keep whatever language you speak, force English or Spanish,
-or **translate** anything you say into English. Switch from the menu bar or
-Settings.
+or **translate** anything you say into English (with Groq or OpenAI; the
+local model can't translate). Switch from the menu bar or Settings.
 
 ### History
 

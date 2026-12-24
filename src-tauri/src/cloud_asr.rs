@@ -20,7 +20,8 @@ const OPENAI_TRANSLATE_ENDPOINT: &str = "https://api.openai.com/v1/audio/transla
 
 const GROQ_DEFAULT_MODEL: &str = "whisper-large-v3";
 const OPENAI_DEFAULT_MODEL: &str = "gpt-4o-transcribe";
-/// OpenAI's translations endpoint only accepts this model.
+/// The translations endpoints accept only these models, whichever one is selected.
+const GROQ_TRANSLATE_MODEL: &str = "whisper-large-v3";
 const OPENAI_TRANSLATE_MODEL: &str = "whisper-1";
 
 /// Cloud transcription APIs cap the bias `prompt`. Groq rejects prompts over 896
@@ -128,6 +129,14 @@ impl CloudTranscriber {
         &self.api_key
     }
 
+    fn request_model(&self, translate: bool) -> String {
+        match (self.backend, translate) {
+            (Backend::Groq, true) => GROQ_TRANSLATE_MODEL.to_string(),
+            (Backend::OpenAI, true) => OPENAI_TRANSLATE_MODEL.to_string(),
+            _ => self.resolved_model(),
+        }
+    }
+
     /// The model that will actually be sent (resolved against the provider default).
     pub fn resolved_model(&self) -> String {
         if self.model.is_empty() {
@@ -162,11 +171,7 @@ impl CloudTranscriber {
         }
 
         let wav = encode_wav(samples, sample_rate).context("encode wav for upload")?;
-        let model = if translate && self.backend == Backend::OpenAI {
-            OPENAI_TRANSLATE_MODEL.to_string()
-        } else {
-            self.resolved_model()
-        };
+        let model = self.request_model(translate);
 
         let part = multipart::Part::bytes(wav)
             .file_name("audio.wav")
@@ -261,6 +266,20 @@ fn encode_wav(samples: &[f32], sample_rate: u32) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn translation_uses_a_model_that_can_translate() {
+        let request_model = |backend, model: &str, translate| {
+            CloudTranscriber::new(backend, "key".into(), model.into()).request_model(translate)
+        };
+        let turbo = "whisper-large-v3-turbo";
+        assert_eq!(request_model(Backend::Groq, turbo, false), turbo);
+        assert_eq!(
+            request_model(Backend::Groq, turbo, true),
+            "whisper-large-v3"
+        );
+        assert_eq!(request_model(Backend::OpenAI, "", true), "whisper-1");
+    }
 
     #[test]
     fn parse_backend_is_case_insensitive_and_defaults_local() {

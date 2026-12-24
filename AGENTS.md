@@ -16,6 +16,7 @@ Flujo de uso:
    - **Local** (default): **Whisper** (`whisper-rs`, modelo `ggml-large-v3-turbo.bin`), offline.
    - **Cloud opcional**: **Groq** u **OpenAI** (`cloud_asr.rs`), API key en el Keychain.
    - Modos de idioma: auto / inglés / español / traducir‑a‑inglés (`LanguageMode`).
+     Traducir solo funciona con Groq/OpenAI; con el modelo local actúa como auto.
 4. Se limpia el texto: primero reglas (`cleanup/rules.rs`), luego un LLM local de limpieza —
    **Ollama** (default, `gemma3:1b`) o **LM Studio**, seleccionable en Settings.
 5. Se **pega** el resultado en la app activa: insert por **Accessibility** (AXUIElement) con
@@ -134,7 +135,8 @@ cargo clippy --all-targets -- -D warnings   # CI trata warnings como errores
 cargo test                                  # ~110 tests; nunca tocan los datos reales
 cargo tauri build                    # produce el .app
 ```
-El bundle queda en `src-tauri/target/release/bundle/macos/DictaFlow.app`.
+El bundle queda en `src-tauri/target/release/bundle/macos/DictaFlow.app`
+(`scripts/install-macos.sh` lo borra después de instalar).
 
 Listar modelos Ollama instalados:
 ```bash

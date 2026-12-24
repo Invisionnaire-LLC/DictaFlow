@@ -309,12 +309,7 @@ pub(crate) fn retry_dictation(app: &AppHandle, id: &str) -> anyhow::Result<histo
 }
 
 pub(crate) fn current_language_mode() -> settings::LanguageMode {
-    settings::LanguageMode::parse(
-        settings::Settings::load()
-            .transcription_language
-            .as_deref()
-            .unwrap_or(settings::DEFAULT_LANGUAGE_MODE),
-    )
+    settings::Settings::load().language_mode()
 }
 
 fn transcribe(
