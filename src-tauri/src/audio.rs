@@ -1,5 +1,5 @@
 use std::io::{Seek, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::sync::Arc;
 use std::thread;
@@ -398,12 +398,10 @@ pub fn write_wav<W: Write + Seek>(writer: W, samples: &[f32], sample_rate: u32) 
     Ok(())
 }
 
-/// Save a dictation to `<app dir>/recordings`, linked from its history entry
+/// Save a dictation to the recordings folder, linked from its history entry
 /// (deleted with it).
 pub fn save_wav(buffer: &PcmBuffer) -> Result<PathBuf> {
-    let dir = crate::fs_util::app_dir()
-        .ok_or_else(|| anyhow!("no app data dir"))?
-        .join("recordings");
+    let dir = crate::history::recordings_dir().ok_or_else(|| anyhow!("no app data dir"))?;
     std::fs::create_dir_all(&dir)?;
 
     let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S%.3f");
@@ -411,6 +409,21 @@ pub fn save_wav(buffer: &PcmBuffer) -> Result<PathBuf> {
     let file = std::io::BufWriter::new(std::fs::File::create(&path)?);
     write_wav(file, &buffer.samples, buffer.sample_rate)?;
     Ok(path)
+}
+
+/// Load a recording written by `save_wav`.
+pub fn read_wav(path: &Path) -> Result<PcmBuffer> {
+    let mut wav = hound::WavReader::open(path).context("open recording")?;
+    let sample_rate = wav.spec().sample_rate;
+    let samples = wav
+        .samples::<i16>()
+        .map(|s| s.map(|v| v as f32 / i16::MAX as f32))
+        .collect::<hound::Result<Vec<f32>>>()
+        .context("read recording")?;
+    Ok(PcmBuffer {
+        samples,
+        sample_rate,
+    })
 }
 
 // ---------- Pure DSP functions (testable) ----------
@@ -544,6 +557,20 @@ pub fn trim_silence(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wav_round_trip_keeps_the_audio() {
+        let path = std::env::temp_dir().join(format!("dictaflow-wav-{}.wav", std::process::id()));
+        let samples = [0.0, 0.5, -0.5, 1.0];
+        write_wav(std::fs::File::create(&path).unwrap(), &samples, 16_000).unwrap();
+        let read = read_wav(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(read.sample_rate, 16_000);
+        assert_eq!(read.samples.len(), samples.len());
+        for (a, b) in read.samples.iter().zip(samples) {
+            assert!((a - b).abs() < 1e-3);
+        }
+    }
 
     #[test]
     fn capture_block_stops_at_cap_but_still_reports_level() {

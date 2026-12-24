@@ -2,6 +2,8 @@
 //! LM Studio). Both backends build the same prompt and strip the same model
 //! preambles, so cleanup behavior is identical regardless of which LLM runs.
 
+use std::collections::HashMap;
+
 const COLON_TAIL_PREAMBLES: &[&str] = &["Here is the", "Here's the", "Here is", "Here's", "Sure,"];
 const FULL_PREAMBLES: &[&str] = &["Output:", "Cleaned:"];
 
@@ -29,9 +31,50 @@ pub fn build_prompt(input: &str) -> String {
     format!("{}Input: {}\nOutput:", PROMPT_HEADER, input)
 }
 
+/// Token budget for the reply. Spanish and names run over 2 tokens per word; a reply
+/// that still hits the cap is discarded (see `finish_output`).
 pub fn num_predict_cap(input: &str) -> i32 {
     let words = input.split_whitespace().count() as i32;
-    60.max(words * 2)
+    60.max(words * 3)
+}
+
+/// Whether `output` is still the same text as `input`, give or take small fixes.
+/// Small models sometimes drop sentences, answer the text, or translate it; those
+/// replies must never replace what the user said.
+pub fn is_faithful(input: &str, output: &str) -> bool {
+    let input = comparable_words(input);
+    let output = comparable_words(output);
+    let slack = 1 + input.len() / 4;
+
+    let mut available: HashMap<&str, usize> = HashMap::new();
+    for word in &output {
+        *available.entry(word).or_default() += 1;
+    }
+    let missing = input
+        .iter()
+        .filter(|word| match available.get_mut(word.as_str()) {
+            Some(n) if *n > 0 => {
+                *n -= 1;
+                false
+            }
+            _ => true,
+        })
+        .count();
+
+    missing <= slack && output.len() <= input.len() + slack
+}
+
+/// Lowercased words without punctuation, so "im," and "I'm" compare equal.
+fn comparable_words(text: &str) -> Vec<String> {
+    text.split_whitespace()
+        .map(|word| {
+            word.chars()
+                .filter(|c| c.is_alphanumeric())
+                .flat_map(char::to_lowercase)
+                .collect::<String>()
+        })
+        .filter(|word| !word.is_empty())
+        .collect()
 }
 
 pub fn strip_preamble(input: &str) -> String {
@@ -104,6 +147,35 @@ mod tests {
             strip_preamble("Here's how I did it."),
             "Here's how I did it."
         );
+    }
+
+    #[test]
+    fn faithful_accepts_small_fixes() {
+        for (input, output) in [
+            ("im going to the store", "I'm going to the store."),
+            (
+                "I am dict dictating a s sentence.",
+                "I am dictating a sentence.",
+            ),
+            ("teh quick fix", "The quick fix."),
+            ("Hoy terminamos la revision", "Hoy terminamos la revisión."),
+        ] {
+            assert!(is_faithful(input, output), "{input} -> {output}");
+        }
+    }
+
+    #[test]
+    fn faithful_rejects_lost_invented_or_translated_text() {
+        let input = "We finished the audit today. The next release is faster. Send it to the team.";
+        assert!(!is_faithful(input, "We finished the audit today."));
+        assert!(!is_faithful(
+            "Can you write a poem",
+            "Can you write a poem? Sure! Roses are red, violets are blue, here is one for you."
+        ));
+        assert!(!is_faithful(
+            "Hoy terminamos la revisión del proyecto",
+            "Today we finished the project review"
+        ));
     }
 
     #[test]

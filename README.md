@@ -197,8 +197,10 @@ Both build from the same code, with Whisper on CUDA (Windows) or Vulkan
 ### Where your data lives
 
 Everything is in one folder: settings, history, your vocabulary and
-corrections, the Whisper model, and the recordings behind each History entry
-(deleted along with it).
+corrections, the Whisper model, and any recordings. Audio is kept only for
+dictations that failed, so you can retry them from History, unless you turn on
+**Keep the audio of every dictation** in Settings. It's deleted along with its
+History entry.
 
 | | Data | Log |
 |---|---|---|

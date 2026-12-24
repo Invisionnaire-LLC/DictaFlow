@@ -138,6 +138,10 @@ pub struct Settings {
     /// Press Enter automatically after pasting the dictated text.
     #[serde(default)]
     pub auto_submit: bool,
+    /// Keep the audio of every dictation. Off by default: only dictations that failed
+    /// to transcribe keep theirs, until they are retried or deleted.
+    #[serde(default)]
+    pub save_recordings: bool,
     #[serde(default)]
     pub launch_at_login: bool,
 }
@@ -297,6 +301,12 @@ mod tests {
         assert!(!LanguageMode::English.translate_to_english());
         assert!(!LanguageMode::Auto.translate_to_english());
         assert_eq!(LanguageMode::Auto.whisper_language(), None);
+    }
+
+    #[test]
+    fn recordings_are_not_kept_unless_turned_on() {
+        let old_file: Settings = serde_json::from_str(r#"{"input_device":null}"#).unwrap();
+        assert!(!old_file.save_recordings);
     }
 
     #[test]

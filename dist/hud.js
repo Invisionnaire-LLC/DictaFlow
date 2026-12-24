@@ -133,6 +133,8 @@
       });
       // Accessibility is off, so the text was copied instead of pasted.
       await listen('paste_blocked', () => flashStatus('Copied – ⌘V'));
+      // Transcription failed, but the audio can be retried from History.
+      await listen('dictation_saved', () => flashStatus('See History'));
       await listen('model_download_start', () => setDownloadProgress(0));
       await listen('model_download_progress', (e) => setDownloadProgress(e.payload));
       await listen('model_download_complete', () => setDownloadProgress(100));

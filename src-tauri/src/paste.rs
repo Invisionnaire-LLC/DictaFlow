@@ -289,7 +289,8 @@ mod macos {
     use std::ffi::c_void;
 
     use anyhow::{Context, Result};
-    use core_foundation::base::{CFRelease, CFTypeRef, TCFType};
+    use core_foundation::base::{CFRelease, CFType, CFTypeRef, TCFType};
+    use core_foundation::number::CFNumber;
     use core_foundation::string::CFString;
     use enigo::{Enigo, Keyboard, Settings};
     use objc::{class, msg_send, sel, sel_impl};
@@ -581,10 +582,10 @@ mod macos {
             let count_ref = ax_copy_attr(element, "AXNumberOfCharacters")?;
             // SAFETY: `count_ref` came from `AXUIElementCopyAttributeValue` (Create Rule);
             // take ownership of the +1 reference so it is released exactly once on drop.
-            let count_number = core_foundation::number::CFNumber::wrap_under_create_rule(
-                count_ref as core_foundation::number::CFNumberRef,
-            );
-            let count = count_number.to_i64().unwrap_or(0);
+            let count = CFType::wrap_under_create_rule(count_ref)
+                .downcast_into::<CFNumber>()?
+                .to_i64()
+                .unwrap_or(0);
             if count <= 0 {
                 return None;
             }
@@ -616,13 +617,16 @@ mod macos {
         }
     }
 
-    unsafe fn cf_type_to_string(value: CFTypeRef) -> Option<String> {
-        // SAFETY: `value` came from an `AXUIElementCopy*` call (Create Rule), so the
-        // caller owns a +1 reference. `wrap_under_create_rule` takes that ownership and
-        // releases on drop — balancing the retain count. (Using `get_rule` here would
-        // retain again and leak one reference per call.)
-        let cf_string = CFString::wrap_under_create_rule(value as CFStringRef);
-        Some(cf_string.to_string())
+    /// `None` unless `value` really is a string: `AXValue` is a number or boolean on
+    /// sliders and checkboxes, and calling CFString functions on those aborts the app.
+    ///
+    /// # Safety
+    /// `value` must be a valid, owned (+1, Create Rule) reference. Ownership is taken
+    /// here, so it is released exactly once whatever its type.
+    pub unsafe fn cf_type_to_string(value: CFTypeRef) -> Option<String> {
+        CFType::wrap_under_create_rule(value)
+            .downcast_into::<CFString>()
+            .map(|s| s.to_string())
     }
 }
 
@@ -678,6 +682,23 @@ mod tests {
         ));
         assert!(!super::should_type_fallback(PasteOutcome::Confirmed, false));
         assert!(!super::should_type_fallback(PasteOutcome::Failed, true));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn non_string_accessibility_values_are_ignored() {
+        use super::macos::cf_type_to_string;
+        use core_foundation::base::{CFRetain, CFTypeRef, TCFType};
+        use core_foundation::{boolean::CFBoolean, number::CFNumber, string::CFString};
+
+        fn read(value: &impl TCFType) -> Option<String> {
+            // `cf_type_to_string` consumes one reference, so hand it its own.
+            unsafe { cf_type_to_string(CFRetain(value.as_CFTypeRef()) as CFTypeRef) }
+        }
+
+        assert_eq!(read(&CFNumber::from(0.5_f64)), None);
+        assert_eq!(read(&CFBoolean::true_value()), None);
+        assert_eq!(read(&CFString::new("hola ñ")).as_deref(), Some("hola ñ"));
     }
 
     #[cfg(target_os = "macos")]

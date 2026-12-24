@@ -30,6 +30,9 @@ struct GenerateOptions {
 #[derive(Deserialize)]
 struct GenerateResponse {
     response: String,
+    /// "length" when the reply hit `num_predict`.
+    #[serde(default)]
+    done_reason: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -90,6 +93,6 @@ impl Cleaner for OllamaCleaner {
         };
         let decoded: GenerateResponse =
             post_json(&self.client, ENDPOINT, &body, timeout, "ollama")?;
-        finish_output("ollama", &decoded.response)
+        finish_output("ollama", &decoded.response, decoded.done_reason.as_deref())
     }
 }

@@ -74,6 +74,10 @@ static STANDALONE_I: Lazy<Regex> = Lazy::new(|| Regex::new(r"\bi\b").unwrap());
 
 const TERMINAL_PUNCT: &[char] = &['.', '!', '?'];
 
+const ABBREVIATIONS: &[&str] = &[
+    "mr", "mrs", "ms", "dr", "dra", "sr", "sra", "srta", "st", "vs", "approx", "aprox",
+];
+
 pub fn apply(input: &str) -> String {
     let text = replace_spoken_commands(input);
     let text = remove_fillers(&text);
@@ -162,25 +166,70 @@ pub fn capitalize_sentences(text: &str) -> String {
     if text.is_empty() {
         return text.to_string();
     }
-    let mut out: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
     let mut capitalize_next = true;
-    for ch in &mut out {
-        if capitalize_next && ch.is_alphabetic() {
-            if let Some(uc) = ch.to_uppercase().next() {
-                *ch = uc;
+    // Whole words, so the dots inside "node.js" or "a@b.com" never end a sentence.
+    for piece in text.split_inclusive(char::is_whitespace) {
+        let word = piece.trim_end();
+        if !word.is_empty() {
+            let mut chars = piece.chars();
+            match chars.next() {
+                Some(first) if capitalize_next && first.is_alphabetic() && !is_dotted(word) => {
+                    // First uppercase char only ("ß" would otherwise become "SS").
+                    out.extend(first.to_uppercase().next());
+                    out.push_str(chars.as_str());
+                }
+                _ => out.push_str(piece),
             }
-            capitalize_next = false;
-        } else if TERMINAL_PUNCT.contains(ch) || *ch == '\n' {
+            capitalize_next = word.ends_with(TERMINAL_PUNCT) && !is_abbreviation(word);
+        } else {
+            out.push_str(piece);
+        }
+        if piece.ends_with('\n') {
             capitalize_next = true;
-        } else if !ch.is_whitespace() {
-            capitalize_next = false;
         }
     }
-    out.into_iter().collect()
+    out
 }
 
+/// Web and email addresses, file names, "e.g.": casing is part of the word.
+fn is_dotted(word: &str) -> bool {
+    let word = word.trim_end_matches(|c: char| !c.is_alphanumeric());
+    word.contains('@') || word.contains('.')
+}
+
+/// Words whose final dot usually doesn't end the sentence. The next word then keeps
+/// whatever casing the transcription gave it.
+fn is_abbreviation(word: &str) -> bool {
+    let Some(stem) = word.strip_suffix('.') else {
+        return false;
+    };
+    let stem = stem.trim_start_matches(|c: char| !c.is_alphanumeric());
+    // "e.g.", "a.m.", "p.ej."
+    let initials = stem.contains('.') && stem.split('.').all(|part| (1..=2).contains(&part.len()));
+    initials || ABBREVIATIONS.contains(&stem.to_lowercase().as_str())
+}
+
+/// "i" → "I" as a word of its own, not inside "i.imgur.com", "i@example.com" or "i.e."
 pub fn fix_standalone_i(text: &str) -> String {
-    STANDALONE_I.replace_all(text, "I").into_owned()
+    STANDALONE_I
+        .replace_all(text, |found: &regex::Captures| {
+            let i = found.get(0).expect("group 0 always matches");
+            let before = text[..i.start()].chars().next_back();
+            let mut after = text[i.end()..].chars();
+            let joined_before = before.is_some_and(|c| ".@/-".contains(c));
+            let joined_after = match after.next() {
+                Some('.') => after.next().is_some_and(char::is_alphanumeric),
+                Some(c) => "@/-".contains(c),
+                None => false,
+            };
+            if joined_before || joined_after {
+                "i"
+            } else {
+                "I"
+            }
+        })
+        .into_owned()
 }
 
 pub fn ensure_terminal_punctuation(text: &str) -> String {
@@ -249,6 +298,37 @@ mod tests {
     #[test]
     fn capitalize_after_period() {
         assert_eq!(apply("hello. how are you"), "Hello. How are you.");
+    }
+
+    #[test]
+    fn addresses_and_file_names_keep_their_casing() {
+        for text in [
+            "Send it to support@example.com today.",
+            "Open example.com and check node.js.",
+            "The site is down. example.com returns an error.",
+            "Upload it to i.imgur.com please.",
+            "Write to i@example.com please.",
+        ] {
+            assert_eq!(apply(text), text);
+        }
+    }
+
+    #[test]
+    fn abbreviations_do_not_end_the_sentence() {
+        for text in [
+            "We ship a beta, e.g. next week.",
+            "Ask Dr. gomez about it, i.e. tomorrow.",
+            "It starts at 5 p.m. on Friday.",
+        ] {
+            assert_eq!(apply(text), text);
+        }
+    }
+
+    #[test]
+    fn sentences_still_start_with_a_capital() {
+        assert_eq!(apply("really? yes! ok. fine"), "Really? Yes! Ok. Fine.");
+        assert_eq!(capitalize_sentences("one\ntwo ideas"), "One\nTwo ideas");
+        assert_eq!(apply("i think i'm ready"), "I think I'm ready.");
     }
 
     #[test]

@@ -820,6 +820,27 @@
       }
     });
 
+    // Keep recordings (off: only failed dictations keep their audio)
+    const saveRecordingsEl = document.getElementById("saveRecordings");
+    const afterMsgEl = document.getElementById("afterMsg");
+    invoke("get_save_recordings")
+      .then((enabled) => { saveRecordingsEl.checked = enabled; })
+      .catch((err) => setMsg(afterMsgEl, String(err), "err"));
+    saveRecordingsEl.addEventListener("change", async () => {
+      try {
+        const enabled = await invoke("set_save_recordings", { enabled: saveRecordingsEl.checked });
+        saveRecordingsEl.checked = enabled;
+        setMsg(
+          afterMsgEl,
+          enabled ? "New dictations will keep their audio." : "New dictations won't keep their audio.",
+          "ok"
+        );
+      } catch (err) {
+        saveRecordingsEl.checked = !saveRecordingsEl.checked;
+        setMsg(afterMsgEl, String(err), "err");
+      }
+    });
+
     async function refreshCursorHudStatus() {
       const style = hudStyleEl.value;
       if (style !== "cursor") {

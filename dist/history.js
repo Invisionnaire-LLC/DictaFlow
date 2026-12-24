@@ -45,6 +45,13 @@
       el('span', 'entry-time', formatTime(e.created_at)),
       el('span', 'entry-dur', `${Number(e.duration_secs ?? 0).toFixed(1)}s`),
     );
+    if (e.error) {
+      const actions = el('div', 'entry-actions');
+      actions.append(button('retry', 'Retry'), button('delete', 'Delete', 'danger'));
+      row.append(head, el('div', 'entry-error', `Not transcribed: ${e.error}`), actions);
+      return row;
+    }
+
     const edit = el('textarea', 'entry-edit');
     edit.value = e.cleaned;
     row.append(head, edit);
@@ -111,6 +118,19 @@
           await invoke('copy_text', { text: entry.raw });
           setMsg('Copied raw text.', 'ok');
           break;
+        case 'retry': {
+          btn.disabled = true;
+          setMsg('Transcribing…');
+          try {
+            const updated = await invoke('retry_history_entry', { id });
+            entries = entries.map((e) => (e.id === id ? updated : e));
+            row.replaceWith(renderEntry(updated));
+            setMsg('Transcribed.', 'ok');
+          } finally {
+            btn.disabled = false;
+          }
+          break;
+        }
         case 'delete':
           await invoke('delete_history_entry', { id });
           entries = entries.filter((e) => e.id !== id);
@@ -131,7 +151,7 @@
 
   document.getElementById('refresh').addEventListener('click', refresh);
   document.getElementById('clear').addEventListener('click', async () => {
-    if (!confirm('Delete all history entries? This cannot be undone.')) return;
+    if (!confirm('Delete all history entries and recordings? This cannot be undone.')) return;
     try {
       await invoke('clear_history');
       entries = [];

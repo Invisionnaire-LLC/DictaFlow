@@ -82,8 +82,10 @@ SECURITY.md              Cómo reportar vulnerabilidades + modelo de seguridad
   `add_dictionary_entry`, `delete_dictionary_entry`
 - Cleanup: `get_cleanup_config`, `list_cleanup_models`, `set_cleanup_model`, `set_cleanup_backend`
 - HUD/UX: `get_hud_style`, `set_hud_style`, `get_live_transcript`, `set_live_transcript`,
-  `get_hud_always_on_top`, `set_hud_always_on_top`, `reset_hud_position`, `get_auto_submit`, `set_auto_submit`
-- Historial: `search_history`, `delete_history_entry`, `clear_history`, `update_history_entry`, `copy_text`
+  `get_hud_always_on_top`, `set_hud_always_on_top`, `reset_hud_position`, `get_auto_submit`, `set_auto_submit`,
+  `get_save_recordings`, `set_save_recordings`
+- Historial: `search_history`, `delete_history_entry`, `clear_history`, `update_history_entry`,
+  `retry_history_entry`, `copy_text`
 - Permisos: `check_accessibility`, `prompt_accessibility`, `open_accessibility_settings`,
   `open_microphone_settings`
 - Login/varios: `get_launch_at_login`, `set_launch_at_login`, `launch_at_login_supported`,
@@ -105,6 +107,7 @@ SECURITY.md              Cómo reportar vulnerabilidades + modelo de seguridad
   "transcription_model": null,           // override del modelo cloud
   "transcription_language": "auto",      // "auto" | "en" | "es" | "translate_en"
   "auto_submit": false,
+  "save_recordings": false,              // true = guardar el audio de cada dictado (si no, solo los fallidos)
   "launch_at_login": false
 }
 ```

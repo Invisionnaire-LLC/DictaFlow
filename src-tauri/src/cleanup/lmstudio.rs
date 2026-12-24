@@ -41,6 +41,9 @@ struct ChatResponse {
 #[derive(Deserialize)]
 struct ChatChoice {
     message: ChatResponseMessage,
+    /// "length" when the reply hit `max_tokens`.
+    #[serde(default)]
+    finish_reason: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -118,14 +121,16 @@ impl Cleaner for LmStudioCleaner {
         };
         let url = format!("{}/chat/completions", self.base_url());
         let decoded: ChatResponse = post_json(&self.client, &url, &body, timeout, "lmstudio")?;
-        let content = decoded
+        let choice = decoded
             .choices
             .into_iter()
             .next()
-            .ok_or_else(|| anyhow!("lmstudio empty choices"))?
-            .message
-            .content;
-        finish_output("lmstudio", &content)
+            .ok_or_else(|| anyhow!("lmstudio empty choices"))?;
+        finish_output(
+            "lmstudio",
+            &choice.message.content,
+            choice.finish_reason.as_deref(),
+        )
     }
 
     fn model(&self) -> String {
@@ -196,11 +201,14 @@ mod tests {
 
     #[test]
     fn parses_chat_response_and_strips_preamble() {
-        let json =
-            r#"{"choices":[{"message":{"role":"assistant","content":"Output: Hello world."}}]}"#;
+        let json = r#"{"choices":[{"message":{"role":"assistant","content":"Output: Hello world."},"finish_reason":"stop"}]}"#;
         let decoded: ChatResponse = serde_json::from_str(json).unwrap();
-        let content = decoded.choices.into_iter().next().unwrap().message.content;
-        assert_eq!(finish_output("lmstudio", &content).unwrap(), "Hello world.");
+        let choice = decoded.choices.into_iter().next().unwrap();
+        assert_eq!(choice.finish_reason.as_deref(), Some("stop"));
+        assert_eq!(
+            finish_output("lmstudio", &choice.message.content, None).unwrap(),
+            "Hello world."
+        );
     }
 
     #[test]

@@ -1,6 +1,7 @@
 //! Dictation pipeline: hotkey press/release → record → transcribe → cleanup → paste,
 //! plus the live partial-transcription preview worker. Extracted from `main.rs`.
 
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread;
@@ -135,6 +136,7 @@ fn finish_recording(app: AppHandle) {
             Err(e) => {
                 tracing::error!("transcription: {:?}", e);
                 set_state(&app_clone, AppState::Error);
+                save_failed_dictation(app_clone.clone(), pcm, e.to_string());
                 reset_to_idle_soon(app_clone.clone());
                 return;
             }
@@ -147,6 +149,8 @@ fn finish_recording(app: AppHandle) {
         }
 
         let cleaned = ctx.cleaner.clean(&text);
+        // Before the paste, so the text is in History even if pasting fails.
+        save_dictation(pcm, text.clone(), cleaned.clone());
 
         if !crate::is_accessibility_trusted() {
             tracing::error!(
@@ -189,17 +193,66 @@ fn finish_recording(app: AppHandle) {
             cleaned.len()
         );
         set_state(&app_clone, AppState::Idle);
-
-        let duration_secs = pcm.duration_secs();
-        thread::spawn(move || {
-            let audio_path = audio::save_wav(&pcm)
-                .ok()
-                .map(|p| p.to_string_lossy().into_owned());
-            if let Err(e) = history::append(&text, &cleaned, duration_secs, audio_path) {
-                tracing::warn!("history append failed: {:?}", e);
-            }
-        });
     });
+}
+
+/// Add a finished dictation to History in the background. Its audio is kept only
+/// when the user turned on "Keep recordings".
+fn save_dictation(pcm: PcmBuffer, text: String, cleaned: String) {
+    thread::spawn(move || {
+        let audio_path = if settings::Settings::load().save_recordings {
+            save_recording(&pcm)
+        } else {
+            None
+        };
+        if let Err(e) = history::append(&text, &cleaned, pcm.duration_secs(), audio_path, None) {
+            tracing::warn!("history append failed: {:?}", e);
+        }
+    });
+}
+
+/// Keep the audio of a dictation that could not be transcribed, so it can be retried
+/// from History.
+fn save_failed_dictation(app: AppHandle, pcm: PcmBuffer, error: String) {
+    thread::spawn(move || {
+        let Some(audio_path) = save_recording(&pcm) else {
+            return;
+        };
+        match history::append("", "", pcm.duration_secs(), Some(audio_path), Some(error)) {
+            Ok(_) => emit_hud(&app, "dictation_saved", ()),
+            Err(e) => tracing::warn!("history append failed: {:?}", e),
+        }
+    });
+}
+
+fn save_recording(pcm: &PcmBuffer) -> Option<String> {
+    match audio::save_wav(pcm) {
+        Ok(path) => Some(path.to_string_lossy().into_owned()),
+        Err(e) => {
+            tracing::warn!("could not save recording: {:?}", e);
+            None
+        }
+    }
+}
+
+/// Transcribe a failed dictation again from its saved audio, with the current
+/// settings. The text lands in History; nothing is pasted.
+pub(crate) fn retry_dictation(app: &AppHandle, id: &str) -> anyhow::Result<history::HistoryEntry> {
+    let gone = || anyhow::anyhow!("history entry not found");
+    let entry = history::find(id)?.ok_or_else(gone)?;
+    let audio_path = entry
+        .audio_path
+        .ok_or_else(|| anyhow::anyhow!("this dictation has no saved audio"))?;
+    let pcm = audio::read_wav(Path::new(&audio_path))?;
+
+    let ctx = app.state::<AppContext>();
+    let text = transcribe(&ctx, &pcm)?;
+    if text.trim().is_empty() {
+        anyhow::bail!("no speech was recognized in this recording");
+    }
+    let cleaned = ctx.cleaner.clean(&text);
+    let keep_audio = settings::Settings::load().save_recordings;
+    history::complete_retry(id, &text, &cleaned, keep_audio)?.ok_or_else(gone)
 }
 
 pub(crate) fn current_language_mode() -> settings::LanguageMode {

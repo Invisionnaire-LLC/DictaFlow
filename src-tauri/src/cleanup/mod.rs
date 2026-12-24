@@ -83,9 +83,13 @@ fn get_json<R: DeserializeOwned>(client: &Client, url: &str, label: &str) -> Res
     resp.json().with_context(|| format!("{label} decode"))
 }
 
-/// Strip any chatty preamble from model output; an empty result is an error so
-/// the caller falls back to the rules output.
-fn finish_output(label: &str, raw: &str) -> Result<String> {
+/// Strip any chatty preamble from model output. An empty reply, or one the server
+/// cut off at the token limit (`stop_reason` "length"), is an error so the caller
+/// falls back to the rules output.
+fn finish_output(label: &str, raw: &str, stop_reason: Option<&str>) -> Result<String> {
+    if stop_reason == Some("length") {
+        return Err(anyhow!("{label} reply was cut off at the token limit"));
+    }
     let stripped = prompt::strip_preamble(raw);
     if stripped.is_empty() {
         return Err(anyhow!("{label} empty response"));
@@ -193,6 +197,14 @@ impl HybridCleaner {
             return rules_output;
         }
         match self.active().clean(&rules_output) {
+            Ok(out) if !prompt::is_faithful(&rules_output, &out) => {
+                tracing::warn!(
+                    "hybrid fallback to rules: reply changed the text too much (in={} out={})",
+                    rules_output.len(),
+                    out.len()
+                );
+                rules_output
+            }
             Ok(out) => {
                 tracing::info!(
                     "hybrid source=llm_ok in={} out={}",
@@ -227,4 +239,58 @@ fn should_skip_llm(raw: &str, rules_output: &str) -> bool {
     }
     // Very short utterances rarely benefit from an LLM pass.
     rules_n.split_whitespace().count() <= 2
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Always replies with the same text, whatever it is asked to clean.
+    struct FixedReply(&'static str);
+
+    impl Cleaner for FixedReply {
+        fn request(&self, _raw: &str, _timeout: Option<Duration>) -> Result<String> {
+            Ok(self.0.to_string())
+        }
+        fn model(&self) -> String {
+            String::new()
+        }
+        fn set_model(&self, _model: String) {}
+        fn list_models(&self) -> Result<Vec<ModelInfo>> {
+            Ok(Vec::new())
+        }
+    }
+
+    fn clean_with(reply: &'static str, raw: &str) -> String {
+        HybridCleaner::new("ollama".into(), String::new(), Box::new(FixedReply(reply))).clean(raw)
+    }
+
+    #[test]
+    fn keeps_a_faithful_reply() {
+        let out = clean_with(
+            "We finished the audit, today.",
+            "we finished the audit today",
+        );
+        assert_eq!(out, "We finished the audit, today.");
+    }
+
+    #[test]
+    fn falls_back_to_rules_when_the_reply_loses_text() {
+        let raw = "we finished the audit today and the next release will be faster";
+        let out = clean_with("We finished.", raw);
+        assert_eq!(
+            out,
+            "We finished the audit today and the next release will be faster."
+        );
+    }
+
+    #[test]
+    fn rejects_replies_cut_off_at_the_token_limit() {
+        assert!(finish_output("test", "Hello", Some("length")).is_err());
+        assert_eq!(
+            finish_output("test", "Hello", Some("stop")).unwrap(),
+            "Hello"
+        );
+        assert_eq!(finish_output("test", "Hello", None).unwrap(), "Hello");
+    }
 }

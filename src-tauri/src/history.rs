@@ -1,11 +1,15 @@
+use std::collections::HashSet;
+use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use anyhow::{anyhow, Context, Result};
 use serde::{Deserialize, Serialize};
 
 const MAX_ENTRIES: usize = 500;
+const ORPHAN_MIN_AGE: Duration = Duration::from_secs(60 * 60);
 
 static ID_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -18,6 +22,10 @@ pub struct HistoryEntry {
     pub duration_secs: f32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audio_path: Option<String>,
+    /// Set when transcription failed: there is no text yet, and `audio_path` holds
+    /// the recording to retry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 pub fn append(
@@ -25,6 +33,7 @@ pub fn append(
     cleaned: &str,
     duration_secs: f32,
     audio_path: Option<String>,
+    error: Option<String>,
 ) -> Result<HistoryEntry> {
     let entry = HistoryEntry {
         id: new_id(),
@@ -33,6 +42,7 @@ pub fn append(
         cleaned: cleaned.to_string(),
         duration_secs,
         audio_path,
+        error,
     };
 
     with_locked_history(|entries| {
@@ -102,13 +112,99 @@ pub fn update_cleaned(id: &str, cleaned: &str) -> Result<bool> {
     })
 }
 
+pub fn find(id: &str) -> Result<Option<HistoryEntry>> {
+    with_locked_history(|entries| Ok((entries.iter().find(|e| e.id == id).cloned(), false)))
+}
+
+/// Fill in a failed entry after a successful retry. The recording is deleted unless
+/// `keep_audio`. Returns `None` when the entry was deleted meanwhile.
+pub fn complete_retry(
+    id: &str,
+    raw: &str,
+    cleaned: &str,
+    keep_audio: bool,
+) -> Result<Option<HistoryEntry>> {
+    let mut finished_audio = None;
+    let updated = with_locked_history(|entries| {
+        let Some(entry) = entries.iter_mut().find(|e| e.id == id) else {
+            return Ok((None, false));
+        };
+        entry.raw = raw.to_string();
+        entry.cleaned = cleaned.to_string();
+        entry.error = None;
+        if !keep_audio {
+            finished_audio = entry.audio_path.take();
+        }
+        Ok((Some(entry.clone()), true))
+    })?;
+    remove_audio_file(finished_audio.as_deref());
+    Ok(updated)
+}
+
+/// Delete every entry and every recording, including recordings no entry points to.
 pub fn clear_all() -> Result<()> {
     with_locked_history(|entries| {
         for entry in entries.drain(..) {
             remove_audio_file(entry.audio_path.as_deref());
         }
+        for path in recording_files() {
+            remove_audio_file(path.to_str());
+        }
         Ok(((), true))
     })
+}
+
+/// Delete recordings that no entry points to (left by older versions or a crash).
+/// Does nothing unless the history file reads cleanly, so a damaged file never
+/// takes its recordings with it.
+pub fn remove_orphan_recordings() -> Result<usize> {
+    let path = history_path().ok_or_else(|| anyhow!("no history path"))?;
+    crate::fs_util::with_file_lock(&path, "history.lock", || {
+        if !path.exists() {
+            return Ok(0);
+        }
+        let text = fs::read_to_string(&path).context("read history")?;
+        let entries: Vec<HistoryEntry> = serde_json::from_str(&text).context("parse history")?;
+        // By file name, so a home folder that moved doesn't orphan everything.
+        let linked: HashSet<&OsStr> = entries
+            .iter()
+            .filter_map(|e| Path::new(e.audio_path.as_deref()?).file_name())
+            .collect();
+
+        let mut removed = 0;
+        for file in recording_files() {
+            let is_linked = file.file_name().is_some_and(|name| linked.contains(name));
+            // A new recording is written just before its entry; leave those alone.
+            let is_recent = fs::metadata(&file)
+                .and_then(|meta| meta.modified())
+                .map(|at| at.elapsed().unwrap_or_default() < ORPHAN_MIN_AGE)
+                .unwrap_or(true);
+            if !is_linked && !is_recent && fs::remove_file(&file).is_ok() {
+                removed += 1;
+            }
+        }
+        Ok(removed)
+    })
+}
+
+/// Where recordings live: next to the history file.
+pub fn recordings_dir() -> Option<PathBuf> {
+    Some(history_path()?.parent()?.join("recordings"))
+}
+
+/// The recordings this app wrote (`rec-*.wav`); anything else there is left alone.
+fn recording_files() -> Vec<PathBuf> {
+    let Some(files) = recordings_dir().and_then(|dir| fs::read_dir(dir).ok()) else {
+        return Vec::new();
+    };
+    files
+        .filter_map(|file| Some(file.ok()?.path()))
+        .filter(|path| {
+            path.file_name()
+                .and_then(OsStr::to_str)
+                .is_some_and(|name| name.starts_with("rec-") && name.ends_with(".wav"))
+        })
+        .collect()
 }
 
 fn with_locked_history<F, T>(mut f: F) -> Result<T>
@@ -183,32 +279,45 @@ mod tests {
 
     static TEST_LOCK: Mutex<()> = Mutex::new(());
 
-    fn temp_history_path(label: &str) -> PathBuf {
+    fn temp_history_dir(label: &str) -> PathBuf {
         std::env::temp_dir().join(format!(
-            "dictaflow-history-test-{}-{}.json",
+            "dictaflow-history-test-{}-{}",
             label,
             std::process::id()
         ))
     }
 
+    /// Write a fake recording last modified `age_secs` ago and return its path.
+    fn recording(name: &str, age_secs: u64) -> String {
+        let dir = recordings_dir().unwrap();
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(name);
+        fs::write(&path, b"wav").unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - Duration::from_secs(age_secs))
+            .unwrap();
+        path.to_string_lossy().into_owned()
+    }
+
     fn with_temp_history<F: FnOnce()>(label: &str, f: F) {
         let _guard = TEST_LOCK.lock().unwrap();
-        let path = temp_history_path(label);
-        let lock = path.with_extension("lock");
-        let _ = fs::remove_file(&path);
-        let _ = fs::remove_file(&lock);
-        std::env::set_var("DICTAFLOW_HISTORY_PATH", path.to_string_lossy().to_string());
+        let dir = temp_history_dir(label);
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        std::env::set_var("DICTAFLOW_HISTORY_PATH", dir.join("history.json"));
         f();
-        let _ = fs::remove_file(&path);
-        let _ = fs::remove_file(&lock);
+        let _ = fs::remove_dir_all(&dir);
         std::env::remove_var("DICTAFLOW_HISTORY_PATH");
     }
 
     #[test]
     fn append_and_search_matches_cleaned_text() {
         with_temp_history("search", || {
-            append("hello world", "Hello world.", 1.2, None).unwrap();
-            append("foo bar", "Foo bar.", 0.8, None).unwrap();
+            append("hello world", "Hello world.", 1.2, None, None).unwrap();
+            append("foo bar", "Foo bar.", 0.8, None, None).unwrap();
             let hits = search("foo").unwrap();
             assert_eq!(hits.len(), 1);
             assert_eq!(hits[0].cleaned, "Foo bar.");
@@ -218,9 +327,69 @@ mod tests {
     #[test]
     fn delete_removes_entry() {
         with_temp_history("delete", || {
-            let entry = append("x", "X.", 0.5, None).unwrap();
+            let entry = append("x", "X.", 0.5, None, None).unwrap();
             assert!(delete(&entry.id).unwrap());
             assert!(load_all().unwrap().is_empty());
+        });
+    }
+
+    #[test]
+    fn clear_all_removes_unlinked_recordings_but_not_other_files() {
+        with_temp_history("clear", || {
+            let linked = recording("rec-1.wav", 0);
+            let orphan = recording("rec-2.wav", 0);
+            let other = recording("notes.txt", 0);
+            append("x", "X.", 0.5, Some(linked.clone()), None).unwrap();
+            clear_all().unwrap();
+            assert!(load_all().unwrap().is_empty());
+            assert!(!Path::new(&linked).exists() && !Path::new(&orphan).exists());
+            assert!(Path::new(&other).exists());
+        });
+    }
+
+    #[test]
+    fn orphan_cleanup_keeps_linked_and_recent_recordings() {
+        with_temp_history("orphans", || {
+            let linked = recording("rec-1.wav", 7200);
+            let orphan = recording("rec-2.wav", 7200);
+            let recent = recording("rec-3.wav", 5);
+            // Same file name under an old home folder still counts as linked.
+            append("x", "X.", 0.5, Some("/old/home/rec-1.wav".into()), None).unwrap();
+            assert_eq!(remove_orphan_recordings().unwrap(), 1);
+            assert!(Path::new(&linked).exists() && Path::new(&recent).exists());
+            assert!(!Path::new(&orphan).exists());
+        });
+    }
+
+    #[test]
+    fn orphan_cleanup_does_nothing_without_a_readable_history() {
+        with_temp_history("orphans-damaged", || {
+            let audio = recording("rec-1.wav", 7200);
+            assert_eq!(remove_orphan_recordings().unwrap(), 0);
+            fs::write(history_path().unwrap(), "{ not json").unwrap();
+            assert!(remove_orphan_recordings().is_err());
+            assert!(Path::new(&audio).exists());
+        });
+    }
+
+    #[test]
+    fn retry_fills_in_a_failed_entry_and_drops_its_recording() {
+        with_temp_history("retry", || {
+            let audio = recording("rec-1.wav", 0);
+            let failed = append("", "", 3.0, Some(audio.clone()), Some("offline".into())).unwrap();
+            let kept = complete_retry(&failed.id, "hi", "Hi.", true)
+                .unwrap()
+                .unwrap();
+            assert_eq!((kept.cleaned.as_str(), kept.error), ("Hi.", None));
+            assert!(Path::new(&audio).exists());
+
+            let done = complete_retry(&failed.id, "hi", "Hi.", false)
+                .unwrap()
+                .unwrap();
+            assert_eq!(done.audio_path, None);
+            assert!(!Path::new(&audio).exists());
+            assert_eq!(find(&failed.id).unwrap(), Some(done));
+            assert_eq!(complete_retry("nope", "a", "A.", false).unwrap(), None);
         });
     }
 

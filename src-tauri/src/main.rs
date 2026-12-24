@@ -18,10 +18,12 @@ mod settings;
 mod state;
 
 use std::fs::{File, OpenOptions};
-use std::io::{self, Read, Write};
-#[cfg(unix)]
+use std::io;
+#[cfg(target_os = "linux")]
+use std::io::{Read, Write};
+#[cfg(target_os = "linux")]
 use std::os::unix::fs::PermissionsExt;
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 use std::os::unix::net::UnixListener;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
@@ -191,12 +193,14 @@ fn acquire_single_instance_lock() -> io::Result<File> {
     Ok(file)
 }
 
-#[cfg(unix)]
 fn control_socket_path() -> io::Result<std::path::PathBuf> {
     Ok(app_dir_created()?.join("control.sock"))
 }
 
-#[cfg(unix)]
+/// Lets a compositor keybind toggle dictation where global shortcuts don't work
+/// (Wayland; see LINUX.md). Linux only: on macOS it would let any program start the
+/// microphone through DictaFlow's permission.
+#[cfg(target_os = "linux")]
 fn spawn_control_socket(app: AppHandle) {
     let path = match control_socket_path() {
         Ok(path) => path,
@@ -254,8 +258,22 @@ fn spawn_control_socket(app: AppHandle) {
     });
 }
 
-#[cfg(not(unix))]
-fn spawn_control_socket(_app: AppHandle) {}
+/// Not used on this platform; just remove the socket file older versions left behind.
+#[cfg(not(target_os = "linux"))]
+fn spawn_control_socket(_app: AppHandle) {
+    if let Ok(path) = control_socket_path() {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+/// Delete recordings that no History entry points to, in the background.
+fn spawn_recordings_cleanup() {
+    thread::spawn(|| match history::remove_orphan_recordings() {
+        Ok(0) => {}
+        Ok(n) => tracing::info!("removed {n} recordings with no history entry"),
+        Err(e) => tracing::warn!("recordings cleanup skipped: {:?}", e),
+    });
+}
 
 fn main() {
     let _instance_lock = match acquire_single_instance_lock() {
@@ -324,6 +342,8 @@ fn main() {
             set_transcription_language,
             get_auto_submit,
             set_auto_submit,
+            get_save_recordings,
+            set_save_recordings,
             get_vocabulary,
             set_vocabulary,
             get_launch_at_login,
@@ -334,6 +354,7 @@ fn main() {
             clear_history,
             copy_text,
             update_history_entry,
+            retry_history_entry,
             list_dictionary,
             add_dictionary_entry,
             delete_dictionary_entry,
@@ -423,6 +444,7 @@ fn main() {
 
             spawn_rms_forwarder(app.handle().clone(), level_rx);
             spawn_control_socket(app.handle().clone());
+            spawn_recordings_cleanup();
             spawn_initialization(app.handle().clone());
 
             Ok(())
@@ -1423,6 +1445,11 @@ async fn update_history_entry(id: String, cleaned: String) -> Result<(), String>
 }
 
 #[tauri::command]
+async fn retry_history_entry(app: AppHandle, id: String) -> Result<history::HistoryEntry, String> {
+    blocking(move || pipeline::retry_dictation(&app, &id).map_err(|e| e.to_string())).await?
+}
+
+#[tauri::command]
 async fn list_dictionary() -> Result<Vec<dictionary::Replacement>, String> {
     blocking(dictionary::list_replacements).await
 }
@@ -1785,6 +1812,19 @@ fn set_auto_submit(enabled: bool) -> Result<bool, String> {
     settings::Settings::update(|s| s.auto_submit = enabled)
         .map_err(|e| format!("could not save auto-submit: {}", e))?;
     tracing::info!("auto-submit set to {}", enabled);
+    Ok(enabled)
+}
+
+#[tauri::command]
+fn get_save_recordings() -> bool {
+    settings::Settings::load().save_recordings
+}
+
+#[tauri::command]
+fn set_save_recordings(enabled: bool) -> Result<bool, String> {
+    settings::Settings::update(|s| s.save_recordings = enabled)
+        .map_err(|e| format!("could not save the recordings setting: {}", e))?;
+    tracing::info!("keep recordings set to {}", enabled);
     Ok(enabled)
 }
 

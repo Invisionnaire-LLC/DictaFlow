@@ -1,6 +1,6 @@
 # DictaFlow Privacy Policy
 
-**Last updated:** October 25, 2026
+**Last updated:** December 24, 2026
 
 Invisionnaire ("we", "us") built DictaFlow as a local-first dictation app for macOS. This policy explains what data the app handles and how.
 
@@ -20,7 +20,7 @@ DictaFlow may store the following in `~/Library/Application Support/DictaFlow/`:
 | Whisper model (~1.5 GB) | Offline speech recognition |
 | Vocabulary | Words you add + corrections learned from edits |
 | Dictation history | Past transcriptions (local search), up to the last 500 |
-| Recordings | Audio of each dictation (`recordings/`), deleted with its history entry |
+| Recordings | Audio of dictations that failed to transcribe, kept so you can retry them, or of every dictation if you turn that on in Settings (`recordings/`). Deleted with the history entry |
 | Cloud API key | Stored in macOS Keychain when you use Groq/OpenAI |
 
 We do not sync this data to Invisionnaire servers.
