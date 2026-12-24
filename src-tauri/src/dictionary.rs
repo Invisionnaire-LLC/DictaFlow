@@ -1,6 +1,6 @@
 use std::borrow::Cow;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use anyhow::{anyhow, Context, Result};
@@ -22,6 +22,9 @@ pub struct Replacement {
 struct DictionaryFile {
     #[serde(default)]
     replacements: Vec<Replacement>,
+    /// The file exists but couldn't be read, so saving now would wipe it.
+    #[serde(skip)]
+    unread: bool,
 }
 
 static DICT: Lazy<Mutex<DictionaryFile>> = Lazy::new(|| Mutex::new(DictionaryFile::load()));
@@ -71,12 +74,40 @@ fn compile_replacements() -> Vec<CompiledReplacement> {
 impl DictionaryFile {
     fn load() -> Self {
         match dictionary_path() {
-            Some(path) if path.exists() => fs::read_to_string(&path)
-                .ok()
-                .and_then(|s| serde_json::from_str(&s).ok())
-                .unwrap_or_default(),
-            _ => Self::default(),
+            Some(path) => Self::read(&path).unwrap_or_else(|e| {
+                tracing::warn!("{:?}", e);
+                Self {
+                    unread: true,
+                    ..Self::default()
+                }
+            }),
+            None => Self::default(),
         }
+    }
+
+    /// A missing file is an empty dictionary, and so is a damaged one once it is
+    /// backed up. A file that can't be read is an error.
+    fn read(path: &Path) -> Result<Self> {
+        let raw = match fs::read(path) {
+            Ok(raw) => raw,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(e) => return Err(e).with_context(|| format!("read {}", path.display())),
+        };
+        Ok(serde_json::from_slice(&raw).unwrap_or_else(|e| {
+            tracing::warn!("dictionary parse failed at {}: {:?}", path.display(), e);
+            crate::fs_util::backup_corrupt_file(path, "dictionary");
+            Self::default()
+        }))
+    }
+
+    /// Call before any change: retries a failed read, so saving never replaces
+    /// words that were never loaded.
+    fn ensure_read(&mut self, path: Option<PathBuf>) -> Result<()> {
+        if self.unread {
+            *self = Self::read(&path.ok_or_else(|| anyhow!("no dictionary path"))?)?;
+            bump_dictionary_generation();
+        }
+        Ok(())
     }
 
     fn save(&self) -> Result<()> {
@@ -135,6 +166,7 @@ pub fn add_replacement(from: &str, to: &str) -> Result<()> {
         return Err(anyhow!("heard and wanted text must differ"));
     }
     let mut dict = DICT.lock();
+    dict.ensure_read(dictionary_path())?;
     dict.upsert_replacement(from.to_string(), to.to_string());
     dict.save()?;
     drop(dict);
@@ -152,6 +184,7 @@ pub fn delete_replacement(from: &str) -> Result<bool> {
         return Ok(false);
     }
     let mut dict = DICT.lock();
+    dict.ensure_read(dictionary_path())?;
     let before = dict.replacements.len();
     dict.replacements
         .retain(|r| !r.from.eq_ignore_ascii_case(key));
@@ -289,6 +322,43 @@ mod tests {
         let re = RegexBuilder::new(&pattern).build().unwrap();
         let out = re.replace_all("The price is good", NoExpand("$5"));
         assert_eq!(out, "The $5 is good");
+    }
+
+    fn temp_dictionary(label: &str) -> PathBuf {
+        let dir = crate::fs_util::app_dir().unwrap().join(label);
+        fs::create_dir_all(&dir).unwrap();
+        dir.join("dictionary.json")
+    }
+
+    #[test]
+    fn damaged_dictionary_is_backed_up() {
+        let path = temp_dictionary("damaged-dictionary");
+        fs::write(&path, "{ not json").unwrap();
+        assert!(DictionaryFile::read(&path).unwrap().replacements.is_empty());
+        assert!(!path.exists());
+        let backups: Vec<_> = fs::read_dir(path.parent().unwrap()).unwrap().collect();
+        assert_eq!(backups.len(), 1);
+        let backup = backups[0].as_ref().unwrap().path();
+        assert_eq!(fs::read_to_string(backup).unwrap(), "{ not json");
+    }
+
+    #[test]
+    fn unreadable_dictionary_blocks_changes_until_it_can_be_read() {
+        // A folder in place of the file gives a read error on every platform.
+        let path = temp_dictionary("unreadable-dictionary");
+        fs::create_dir_all(&path).unwrap();
+        let mut dict = DictionaryFile {
+            unread: true,
+            ..Default::default()
+        };
+        assert!(dict.ensure_read(Some(path.clone())).is_err());
+        assert!(dict.unread && path.is_dir());
+
+        fs::remove_dir(&path).unwrap();
+        fs::write(&path, r#"{"replacements":[{"from":"a","to":"b"}]}"#).unwrap();
+        dict.ensure_read(Some(path)).unwrap();
+        assert_eq!(dict.replacements.len(), 1);
+        assert!(!dict.unread);
     }
 
     #[test]

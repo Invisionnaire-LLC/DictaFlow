@@ -2,17 +2,20 @@ pub mod lmstudio;
 pub mod ollama;
 pub mod prompt;
 pub mod rules;
+mod status;
 
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::{anyhow, Context, Result};
-use parking_lot::RwLock;
-use reqwest::blocking::Client;
+use anyhow::{Context, Result};
+use parking_lot::{Mutex, RwLock};
+use reqwest::blocking::{Client, Response};
 use serde::{de::DeserializeOwned, Serialize};
 
 use self::lmstudio::{LmStudioCleaner, DEFAULT_BASE_URL as LMSTUDIO_DEFAULT_BASE_URL};
 use self::ollama::OllamaCleaner;
+pub use self::status::CleanupStatus;
+use self::status::{explain, server_error_message, CleanupError, Failure, Health};
 
 /// A model offered by a cleanup backend. `size` is 0 when the backend doesn't
 /// report it (LM Studio's `/v1/models` has no size field).
@@ -66,10 +69,9 @@ fn post_json<B: Serialize, R: DeserializeOwned>(
         req = req.timeout(t);
     }
     let resp = req.send().with_context(|| format!("{label} request"))?;
-    if !resp.status().is_success() {
-        return Err(anyhow!("{label} http status {}", resp.status()));
-    }
-    resp.json().with_context(|| format!("{label} decode"))
+    check_status(resp, label)?
+        .json()
+        .with_context(|| format!("{label} decode"))
 }
 
 fn get_json<R: DeserializeOwned>(client: &Client, url: &str, label: &str) -> Result<R> {
@@ -77,10 +79,23 @@ fn get_json<R: DeserializeOwned>(client: &Client, url: &str, label: &str) -> Res
         .get(url)
         .send()
         .with_context(|| format!("{label} request"))?;
-    if !resp.status().is_success() {
-        return Err(anyhow!("{label} http status {}", resp.status()));
+    check_status(resp, label)?
+        .json()
+        .with_context(|| format!("{label} decode"))
+}
+
+/// Turn an HTTP error into one that carries the server's own explanation.
+fn check_status(resp: Response, label: &str) -> Result<Response> {
+    let status = resp.status();
+    if status.is_success() {
+        return Ok(resp);
     }
-    resp.json().with_context(|| format!("{label} decode"))
+    Err(CleanupError::Http {
+        label: label.to_string(),
+        status,
+        message: server_error_message(&resp.text().unwrap_or_default()),
+    }
+    .into())
 }
 
 /// Strip any chatty preamble from model output. An empty reply, or one the server
@@ -88,11 +103,13 @@ fn get_json<R: DeserializeOwned>(client: &Client, url: &str, label: &str) -> Res
 /// falls back to the rules output.
 fn finish_output(label: &str, raw: &str, stop_reason: Option<&str>) -> Result<String> {
     if stop_reason == Some("length") {
-        return Err(anyhow!("{label} reply was cut off at the token limit"));
+        return Err(CleanupError::Rejected("was cut off at the length limit"))
+            .with_context(|| format!("{label} cleanup"));
     }
     let stripped = prompt::strip_preamble(raw);
     if stripped.is_empty() {
-        return Err(anyhow!("{label} empty response"));
+        return Err(CleanupError::Rejected("was empty"))
+            .with_context(|| format!("{label} cleanup"));
     }
     Ok(stripped)
 }
@@ -147,6 +164,9 @@ pub struct HybridCleaner {
     /// The configured LM Studio base URL, kept so the UI can show it even while
     /// Ollama is the active backend. Empty string when never configured.
     base_url: RwLock<String>,
+    /// Replaced whenever the engine or model changes, so an attempt still running
+    /// with the old one can't report on the new one.
+    health: RwLock<Arc<Mutex<Health>>>,
 }
 
 impl HybridCleaner {
@@ -155,6 +175,29 @@ impl HybridCleaner {
             backend: RwLock::new(Arc::from(cleaner)),
             backend_name: RwLock::new(normalize_backend(&backend_name).to_string()),
             base_url: RwLock::new(base_url),
+            health: RwLock::default(),
+        }
+    }
+
+    fn health(&self) -> Arc<Mutex<Health>> {
+        self.health.read().clone()
+    }
+
+    /// How the last cleanup attempt went.
+    pub fn status(&self) -> CleanupStatus {
+        self.health().lock().status()
+    }
+
+    /// True once when dictations start missing AI cleanup, until it works again.
+    pub fn take_off_notice(&self) -> bool {
+        self.health().lock().take_off_notice()
+    }
+
+    /// The active engine, as the user knows it.
+    fn server_name(&self) -> &'static str {
+        match self.backend_name.read().as_str() {
+            "lmstudio" => "LM Studio",
+            _ => "Ollama",
         }
     }
 
@@ -176,6 +219,7 @@ impl HybridCleaner {
 
     pub fn set_model(&self, model: String) {
         self.active().set_model(model);
+        *self.health.write() = Arc::default();
     }
 
     pub fn list_models(&self) -> Result<Vec<ModelInfo>> {
@@ -187,6 +231,7 @@ impl HybridCleaner {
         *self.backend.write() = Arc::from(cleaner);
         *self.backend_name.write() = normalize_backend(&backend_name).to_string();
         *self.base_url.write() = base_url;
+        *self.health.write() = Arc::default();
     }
 
     pub fn clean(&self, raw: &str) -> String {
@@ -196,6 +241,8 @@ impl HybridCleaner {
             tracing::debug!("hybrid source=rules_only in={}", rules_output.len());
             return rules_output;
         }
+        let health = self.health();
+        let server = self.server_name();
         match self.active().clean(&rules_output) {
             Ok(out) if !prompt::is_faithful(&rules_output, &out) => {
                 tracing::warn!(
@@ -203,6 +250,9 @@ impl HybridCleaner {
                     rules_output.len(),
                     out.len()
                 );
+                let changed = CleanupError::Rejected("changed the text too much").into();
+                let (failure, reason) = explain(server, &changed);
+                health.lock().failed(failure, reason, true);
                 rules_output
             }
             Ok(out) => {
@@ -211,18 +261,30 @@ impl HybridCleaner {
                     rules_output.len(),
                     out.len()
                 );
+                health.lock().worked();
                 out
             }
             Err(e) => {
                 tracing::warn!("hybrid fallback to rules: {:?}", e);
+                let (failure, reason) = explain(server, &e);
+                health.lock().failed(failure, reason, true);
                 rules_output
             }
         }
     }
 
     pub fn warmup(&self) {
-        if let Err(e) = self.active().warmup() {
-            tracing::warn!("cleanup warmup skipped: {:?}", e);
+        let health = self.health();
+        let server = self.server_name();
+        let Err(e) = self.active().warmup() else {
+            health.lock().worked();
+            return;
+        };
+        tracing::warn!("cleanup warmup skipped: {:?}", e);
+        match explain(server, &e) {
+            // The model is up; how well it replies to a test word doesn't matter.
+            (Failure::Rejected, _) => health.lock().worked(),
+            (failure, reason) => health.lock().failed(failure, reason, false),
         }
     }
 }
@@ -282,6 +344,21 @@ mod tests {
             out,
             "We finished the audit today and the next release will be faster."
         );
+    }
+
+    #[test]
+    fn status_starts_over_when_the_model_changes() {
+        let cleaner = HybridCleaner::new(
+            "ollama".into(),
+            String::new(),
+            Box::new(FixedReply("We finished.")),
+        );
+        assert_eq!(cleaner.status().working, None);
+        cleaner.clean("we finished the audit today and the next release will be faster");
+        assert_eq!(cleaner.status().working, Some(false));
+        assert!(!cleaner.take_off_notice());
+        cleaner.set_model("other".into());
+        assert_eq!(cleaner.status(), CleanupStatus::default());
     }
 
     #[test]

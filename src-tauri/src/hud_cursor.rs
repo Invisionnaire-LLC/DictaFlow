@@ -79,9 +79,18 @@ pub fn show(app: &AppHandle) {
     });
 }
 
+/// Hide the pill, unless it is needed. Checked on the main thread, where recordings
+/// start, so a late hide never hides a new recording or cuts a notice short.
 pub fn hide(app: &AppHandle) {
     let app = app.clone();
     crate::main_thread::run_void(app.clone(), move || {
+        if crate::current_state(&app) == crate::state::AppState::Recording {
+            return;
+        }
+        stop_follow(&app);
+        if crate::hud_notice_active() {
+            return;
+        }
         if let Some(hud) = app.get_webview_window("hud") {
             let _ = hud.hide();
         }
@@ -91,11 +100,6 @@ pub fn hide(app: &AppHandle) {
 pub fn on_recording_start(app: &AppHandle) {
     show(app);
     start_follow(app);
-}
-
-pub fn on_recording_end(app: &AppHandle) {
-    stop_follow(app);
-    hide(app);
 }
 
 pub fn start_follow(app: &AppHandle) {

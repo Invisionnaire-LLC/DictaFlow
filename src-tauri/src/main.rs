@@ -68,6 +68,11 @@ static HUD_LAST_PLACED: Mutex<Option<HudPlacedMark>> = Mutex::new(None);
 static HUD_SAVE_GEN: AtomicU64 = AtomicU64::new(0);
 static SHUTTING_DOWN: AtomicBool = AtomicBool::new(false);
 
+/// How long a notice stays in the pill. Matches `flashStatus` in `hud.js`.
+const HUD_NOTICE_DURATION: Duration = Duration::from_millis(2500);
+/// When the current notice ends.
+static HUD_NOTICE_UNTIL: Mutex<Option<Instant>> = Mutex::new(None);
+
 pub struct AppContext {
     pub audio: AudioController,
     pub cleaner: HybridCleaner,
@@ -77,7 +82,8 @@ pub struct AppContext {
     pub state: Mutex<AppState>,
     pub current_shortcut: Mutex<Shortcut>,
     pub current_hotkey: Mutex<Hotkey>,
-    pub partial_cancel: Mutex<Option<Arc<AtomicBool>>>,
+    /// Live preview of the recording in progress.
+    pub(crate) preview: Mutex<Option<pipeline::PreviewSession>>,
     /// When the current recording session's hotkey was pressed (hold vs tap detection).
     pub(crate) hotkey_press_at: Mutex<Option<Instant>>,
     /// Ignore the release that follows a toggle-stop press.
@@ -121,6 +127,8 @@ static HUD_STYLE_CACHE: once_cell::sync::Lazy<Mutex<String>> =
     once_cell::sync::Lazy::new(|| Mutex::new(load_hud_style_from_disk()));
 
 static MODEL_DOWNLOADING: AtomicBool = AtomicBool::new(false);
+/// Covers the download and the load, so only one of them ever runs at a time.
+static MODEL_LOADING: AtomicBool = AtomicBool::new(false);
 
 fn load_hud_style_from_disk() -> String {
     hud_cursor::normalize_hud_style(
@@ -138,22 +146,56 @@ pub(crate) fn set_state(app: &AppHandle, new_state: AppState) {
     if let Some(ctx) = app.try_state::<AppContext>() {
         *ctx.state.lock() = new_state;
     }
+    if new_state == AppState::Recording {
+        // The recording takes over the pill (`hud.js` clears the text).
+        *HUD_NOTICE_UNTIL.lock() = None;
+    }
     emit_hud(app, "state", new_state.as_str());
     if hud_cursor::is_cursor_style(&hud_style()) {
         match new_state {
             AppState::Recording => hud_cursor::on_recording_start(app),
-            _ => hud_cursor::on_recording_end(app),
+            _ => hud_cursor::hide(app),
         }
     }
     set_hud_elevated(app, hud_should_elevate(new_state));
     tracing::debug!("state -> {:?}", new_state);
 }
 
+/// Show a short message in the pill, in every HUD style. All notices go through here.
+/// It runs on the main thread, where recordings start, so the two never race.
+pub(crate) fn hud_notice(app: &AppHandle, text: &'static str) {
+    let app_main = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let app = app_main;
+        if current_state(&app) == AppState::Recording {
+            return;
+        }
+        *HUD_NOTICE_UNTIL.lock() = Some(Instant::now() + HUD_NOTICE_DURATION);
+        emit_hud(&app, "notice", text);
+        // The cursor pill is hidden unless recording.
+        if hud_cursor::is_cursor_style(&hud_style()) {
+            hud_cursor::show(&app);
+        }
+        refresh_hud_elevation(&app);
+        thread::spawn(move || {
+            thread::sleep(HUD_NOTICE_DURATION);
+            if hud_cursor::is_cursor_style(&hud_style()) {
+                hud_cursor::hide(&app);
+            }
+            refresh_hud_elevation(&app);
+        });
+    });
+}
+
+pub(crate) fn hud_notice_active() -> bool {
+    HUD_NOTICE_UNTIL.lock().is_some_and(|t| Instant::now() < t)
+}
+
 fn hud_always_on_top_enabled() -> bool {
     settings::Settings::load().hud_always_on_top.unwrap_or(true)
 }
 
-fn current_state(app: &AppHandle) -> AppState {
+pub(crate) fn current_state(app: &AppHandle) -> AppState {
     app.try_state::<AppContext>()
         .map(|ctx| *ctx.state.lock())
         .unwrap_or(AppState::Idle)
@@ -165,7 +207,7 @@ fn refresh_hud_elevation(app: &AppHandle) {
 }
 
 fn hud_should_elevate(state: AppState) -> bool {
-    if hud_always_on_top_enabled() {
+    if hud_always_on_top_enabled() || hud_notice_active() {
         return true;
     }
     matches!(
@@ -331,8 +373,10 @@ fn main() {
         )
         .invoke_handler(tauri::generate_handler![
             get_hotkey,
+            check_hotkey,
             set_hotkey,
             get_cleanup_config,
+            get_cleanup_status,
             list_cleanup_models,
             set_cleanup_model,
             set_cleanup_backend,
@@ -371,6 +415,7 @@ fn main() {
             open_microphone_settings,
             launch_at_login_supported,
             get_whisper_model_status,
+            retry_model_download,
             get_build_info,
             get_cursor_hud_status
         ])
@@ -425,7 +470,7 @@ fn main() {
                 state: Mutex::new(AppState::Idle),
                 current_shortcut: Mutex::new(shortcut),
                 current_hotkey: Mutex::new(hotkey.clone()),
-                partial_cancel: Mutex::new(None),
+                preview: Mutex::new(None),
                 hotkey_press_at: Mutex::new(None),
                 ignore_hotkey_release: Mutex::new(false),
                 paste_target_pid: Mutex::new(None),
@@ -433,11 +478,19 @@ fn main() {
             };
             app.manage(ctx);
 
-            app.global_shortcut().register(shortcut)?;
-            tracing::info!(
-                "registered global shortcut: {} (hold or tap to dictate)",
-                hotkey.display()
-            );
+            // Not fatal: without a hotkey the user can still pick another in Settings.
+            let registered = app.global_shortcut().register(shortcut);
+            match &registered {
+                Ok(()) => tracing::info!(
+                    "registered global shortcut: {} (hold or tap to dictate)",
+                    hotkey.display()
+                ),
+                Err(e) => tracing::error!(
+                    "could not register global shortcut {}: {}",
+                    hotkey.display(),
+                    e
+                ),
+            }
 
             build_tray(app.handle())?;
             build_hud(app.handle())?;
@@ -447,6 +500,13 @@ fn main() {
             spawn_recordings_cleanup();
             spawn_initialization(app.handle().clone());
 
+            if registered.is_err() {
+                // Opens on the Shortcut panel, which explains the problem.
+                if let Err(e) = show_settings(app.handle().clone()) {
+                    tracing::error!("settings window: {:?}", e);
+                }
+            }
+
             Ok(())
         })
         .build(tauri::generate_context!())
@@ -454,6 +514,8 @@ fn main() {
         .run(|app, event| {
             if let RunEvent::Exit = event {
                 prepare_shutdown(app);
+                #[cfg(target_os = "macos")]
+                exit_without_cxx_cleanup();
             }
         });
 }
@@ -768,15 +830,23 @@ fn launch_at_login_supported() -> bool {
 }
 
 #[tauri::command]
-fn get_whisper_model_status() -> String {
+fn get_whisper_model_status(ctx: tauri::State<'_, AppContext>) -> String {
     if MODEL_DOWNLOADING.load(Ordering::Relaxed) {
         return "downloading".to_string();
     }
     if asr::is_model_downloaded() {
         "ready".to_string()
+    } else if ctx.cloud.read().is_cloud() {
+        "not_needed".to_string()
     } else {
         "missing".to_string()
     }
+}
+
+/// Start the model download again after it failed; progress arrives as events.
+#[tauri::command]
+fn retry_model_download(app: AppHandle) {
+    spawn_initialization(app);
 }
 
 fn set_hud_elevated(app: &AppHandle, elevated: bool) {
@@ -1402,6 +1472,13 @@ fn show_history(app: AppHandle) -> tauri::Result<()> {
     )
 }
 
+/// Update the AI cleanup status in Settings, if it is open.
+pub(crate) fn emit_cleanup_status(app: &AppHandle) {
+    if let Some(ctx) = app.try_state::<AppContext>() {
+        let _ = app.emit_to("settings", "cleanup_status", ctx.cleaner.status());
+    }
+}
+
 /// Run blocking work (HTTP, disk, Keychain) on Tauri's blocking pool. Plain sync
 /// commands run on the main thread, and blocking `reqwest` must not run on an
 /// async runtime worker (it panics in debug builds).
@@ -1469,6 +1546,13 @@ fn get_hotkey(app: AppHandle) -> Hotkey {
     app.state::<AppContext>().current_hotkey.lock().clone()
 }
 
+/// Whether the current hotkey is registered (false if the system refused it).
+#[tauri::command]
+fn check_hotkey(app: AppHandle) -> bool {
+    let shortcut = *app.state::<AppContext>().current_shortcut.lock();
+    app.global_shortcut().is_registered(shortcut)
+}
+
 #[tauri::command]
 fn set_hotkey(app: AppHandle, hotkey: Hotkey) -> Result<Hotkey, String> {
     let new_shortcut = hotkey_to_shortcut(&hotkey)?;
@@ -1477,17 +1561,26 @@ fn set_hotkey(app: AppHandle, hotkey: Hotkey) -> Result<Hotkey, String> {
     let old_shortcut = *ctx.current_shortcut.lock();
     let old_hotkey = ctx.current_hotkey.lock().clone();
 
-    if new_shortcut == old_shortcut {
+    // False when registering it failed at startup; saving the same hotkey then retries it.
+    let gs = app.global_shortcut();
+    let old_registered = gs.is_registered(old_shortcut);
+    if new_shortcut == old_shortcut && old_registered {
         return Ok(old_hotkey);
     }
 
-    let gs = app.global_shortcut();
-    gs.unregister(old_shortcut)
-        .map_err(|e| format!("unregister failed: {}", e))?;
+    // Always unregister: a failed media key still counts as taken until then. If the
+    // hotkey was never registered, there is nothing to undo and errors don't matter.
+    let unregistered = gs.unregister(old_shortcut);
+    if old_registered {
+        unregistered.map_err(|e| format!("unregister failed: {}", e))?;
+    }
 
     if let Err(e) = gs.register(new_shortcut) {
+        let _ = gs.unregister(new_shortcut);
         // roll back
-        let _ = gs.register(old_shortcut);
+        if old_registered {
+            let _ = gs.register(old_shortcut);
+        }
         return Err(format!(
             "OS rejected that shortcut (likely in use by another app): {}",
             e
@@ -1552,6 +1645,11 @@ async fn get_cleanup_config(app: AppHandle) -> Result<CleanupConfig, String> {
 }
 
 #[tauri::command]
+fn get_cleanup_status(app: AppHandle) -> cleanup::CleanupStatus {
+    app.state::<AppContext>().cleaner.status()
+}
+
+#[tauri::command]
 async fn list_cleanup_models(app: AppHandle) -> Result<Vec<cleanup::ModelInfo>, String> {
     blocking(move || list_cleanup_models_blocking(&app)).await?
 }
@@ -1601,6 +1699,7 @@ fn set_cleanup_model(app: AppHandle, model: String) -> Result<String, String> {
     }
 
     tracing::info!("cleanup model ({}) changed to: {}", backend, selected);
+    spawn_cleaner_warmup(app.clone());
     Ok(selected)
 }
 
@@ -1900,7 +1999,7 @@ fn set_hud_style(app: AppHandle, style: String) -> Result<String, String> {
         if current_state(&app) == AppState::Recording {
             hud_cursor::on_recording_start(&app);
         } else {
-            hud_cursor::on_recording_end(&app);
+            hud_cursor::hide(&app);
         }
     }
     Ok(style)
@@ -1991,16 +2090,32 @@ fn spawn_initialization(app: AppHandle) {
 }
 
 /// Load the cleanup model into memory in the background so the first dictation is fast.
+/// This also shows in Settings whether the model works.
 fn spawn_cleaner_warmup(app: AppHandle) {
     thread::spawn(move || {
         if let Some(ctx) = app.try_state::<AppContext>() {
+            emit_cleanup_status(&app); // a new model or engine starts out unchecked
             ctx.cleaner.warmup();
+            emit_cleanup_status(&app);
         }
     });
 }
 
-/// Downloads (if needed), loads, and prewarms the local Whisper model in memory.
+/// Loads the local Whisper model unless it is already loaded, or another thread is
+/// downloading or loading it.
 fn load_local_whisper(app: &AppHandle) {
+    if MODEL_LOADING.swap(true, Ordering::SeqCst) {
+        tracing::info!("whisper model already downloading or loading");
+        return;
+    }
+    if app.state::<AppContext>().asr.lock().is_none() {
+        download_and_load_whisper(app);
+    }
+    MODEL_LOADING.store(false, Ordering::SeqCst);
+}
+
+/// Downloads (if needed), loads, and prewarms the local Whisper model in memory.
+fn download_and_load_whisper(app: &AppHandle) {
     if !asr::is_model_downloaded() {
         tracing::info!("whisper model not found locally; downloading (~1.5 GB)");
         MODEL_DOWNLOADING.store(true, Ordering::Relaxed);
@@ -2062,6 +2177,17 @@ fn load_local_whisper(app: &AppHandle) {
         }
         Err(e) => tracing::error!("whisper init failed: {:?}", e),
     }
+}
+
+/// A normal exit runs whisper.cpp's Metal cleanup, which aborts (and leaves a crash
+/// report) while a model is loaded. Unloading it first isn't enough: a thread may
+/// still be loading or using it. macOS frees everything anyway.
+#[cfg(target_os = "macos")]
+fn exit_without_cxx_cleanup() -> ! {
+    extern "C" {
+        fn _exit(status: std::ffi::c_int) -> !;
+    }
+    unsafe { _exit(0) }
 }
 
 fn prepare_shutdown(app: &AppHandle) {

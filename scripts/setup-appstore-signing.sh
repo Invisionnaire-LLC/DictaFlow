@@ -62,12 +62,18 @@ create_cert MAC_APP_DISTRIBUTION app-dist
 create_cert MAC_INSTALLER_DISTRIBUTION installer-dist
 
 echo "Importing key + certs into login keychain (may prompt once)..."
-security import dictaflow.key -k ~/Library/Keychains/login.keychain-db -P "" \
-  -T /usr/bin/codesign -T /usr/bin/productbuild -A 2>/dev/null || true
-security import app-dist.cer -k ~/Library/Keychains/login.keychain-db \
-  -T /usr/bin/codesign -T /usr/bin/productbuild -A 2>/dev/null || true
-security import installer-dist.cer -k ~/Library/Keychains/login.keychain-db \
-  -T /usr/bin/productbuild -A 2>/dev/null || true
+import_to_login_keychain dictaflow.key -P "" -T /usr/bin/codesign -T /usr/bin/productbuild
+import_to_login_keychain app-dist.cer -T /usr/bin/codesign -T /usr/bin/productbuild
+import_to_login_keychain installer-dist.cer -T /usr/bin/productbuild
+
+# The same names release-macos-appstore.sh looks for.
+identities="$(security find-identity -v)"
+for name in "3rd Party Mac Developer Application:" "3rd Party Mac Developer Installer:"; do
+  if [[ "$identities" != *"$name"* ]]; then
+    echo "No valid \"$name\" identity in the keychain; see the import messages above."
+    exit 1
+  fi
+done
 
 PROFILE_ID="$(asc profiles list --profile-type MAC_APP_STORE --output json 2>/dev/null | python3 - <<'PY'
 import json, sys

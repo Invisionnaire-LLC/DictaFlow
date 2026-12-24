@@ -36,6 +36,17 @@ export_notary_env() {
   return 1
 }
 
+# Import a key or certificate into the login keychain. Pass the tools that may use a
+# key with -T; never -A, which lets every app sign with it.
+# `security` also fails when the item is already there, and its message may be translated,
+# so show it and carry on: callers must then check that the identity exists.
+import_to_login_keychain() {
+  local file="$1"
+  shift
+  security import "$file" -k ~/Library/Keychains/login.keychain-db "$@" \
+    || echo "  $file was not imported (fine if it says the item already exists)"
+}
+
 resolve_developer_id_identity() {
   if [[ -n "${DEVELOPER_ID_SIGNING_IDENTITY:-}" ]]; then
     if security find-identity -v -p codesigning 2>/dev/null | grep -Fq "$DEVELOPER_ID_SIGNING_IDENTITY"; then

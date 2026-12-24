@@ -12,6 +12,8 @@ use parking_lot::Mutex;
 pub const TARGET_SAMPLE_RATE: u32 = 16_000;
 pub const MIN_DURATION_SECS: f32 = 0.3;
 pub const MAX_DURATION_SECS: f32 = 60.0;
+/// Windows at or below this level count as silence.
+pub const SILENCE_RMS: f32 = 0.01;
 
 pub struct PcmBuffer {
     pub samples: Vec<f32>,
@@ -28,6 +30,16 @@ impl PcmBuffer {
     }
 }
 
+/// A finished recording.
+pub struct Recording {
+    /// The audio with silence trimmed off both ends; empty when nothing was loud enough.
+    pub pcm: PcmBuffer,
+    /// How long the microphone was open, before trimming.
+    pub captured_secs: f32,
+    /// RMS level of the loudest 25 ms, to compare against `SILENCE_RMS`.
+    pub loudest: f32,
+}
+
 /// Live-preview view of an in-progress recording.
 pub struct Snapshot {
     /// The most recent audio only (16 kHz mono, filtered), not the whole recording.
@@ -37,8 +49,11 @@ pub struct Snapshot {
 }
 
 pub enum AudioCmd {
-    Start(Option<String>),
-    Stop(mpsc::Sender<Result<PcmBuffer>>),
+    Start {
+        device: Option<String>,
+        on_fail: Box<dyn FnOnce() + Send>,
+    },
+    Stop(mpsc::Sender<Result<Recording>>),
     Snapshot {
         tail_secs: f32,
         reply: mpsc::Sender<Result<Snapshot>>,
@@ -64,14 +79,19 @@ impl AudioController {
         )
     }
 
-    pub fn start(&self) -> Result<()> {
-        let dev = self.device.lock().clone();
+    /// Opening the microphone can be slow, so this returns right away. `on_fail` is
+    /// called on the audio thread if it can't be opened.
+    pub fn start(&self, on_fail: impl FnOnce() + Send + 'static) -> Result<()> {
+        let device = self.device.lock().clone();
         self.tx
-            .send(AudioCmd::Start(dev))
+            .send(AudioCmd::Start {
+                device,
+                on_fail: Box::new(on_fail),
+            })
             .map_err(|_| anyhow!("audio thread dead"))
     }
 
-    pub fn stop(&self) -> Result<PcmBuffer> {
+    pub fn stop(&self) -> Result<Recording> {
         let (resp_tx, resp_rx) = mpsc::channel();
         self.tx
             .send(AudioCmd::Stop(resp_tx))
@@ -204,14 +224,17 @@ fn run(rx: mpsc::Receiver<AudioCmd>, level_tx: mpsc::Sender<f32>) {
 
     while let Ok(cmd) = rx.recv() {
         match cmd {
-            AudioCmd::Start(device_name) => {
+            AudioCmd::Start { device, on_fail } => {
                 if active.is_some() {
                     tracing::warn!("start received while already recording; ignoring");
                     continue;
                 }
-                match build_stream(level_tx.clone(), device_name.as_deref()) {
+                match build_stream(level_tx.clone(), device.as_deref()) {
                     Ok(s) => active = Some(s),
-                    Err(e) => tracing::error!("failed to start audio: {:?}", e),
+                    Err(e) => {
+                        tracing::error!("failed to start audio: {:?}", e);
+                        on_fail();
+                    }
                 }
             }
             AudioCmd::Stop(reply) => {
@@ -333,7 +356,7 @@ fn condition(samples: &[f32], sample_rate: u32, channels: u16) -> Vec<f32> {
     high_pass_filter(&remove_dc_offset(&resampled), TARGET_SAMPLE_RATE, 80.0)
 }
 
-fn finalize(captured: Captured) -> Result<PcmBuffer> {
+fn finalize(captured: Captured) -> Result<Recording> {
     let Captured {
         samples,
         sample_rate,
@@ -346,7 +369,7 @@ fn finalize(captured: Captured) -> Result<PcmBuffer> {
 
     // Capture is already capped at MAX_DURATION_SECS, so no truncation is needed here.
     let conditioned = condition(&samples, sample_rate, channels);
-    let final_samples = trim_silence(&conditioned, TARGET_SAMPLE_RATE, 0.01, 0.10, 0.20);
+    let final_samples = trim_silence(&conditioned, TARGET_SAMPLE_RATE, SILENCE_RMS, 0.10, 0.20);
 
     tracing::info!(
         "audio finalized: {} samples ({:.2}s) at {} Hz",
@@ -355,9 +378,13 @@ fn finalize(captured: Captured) -> Result<PcmBuffer> {
         TARGET_SAMPLE_RATE
     );
 
-    Ok(PcmBuffer {
-        samples: final_samples,
-        sample_rate: TARGET_SAMPLE_RATE,
+    Ok(Recording {
+        pcm: PcmBuffer {
+            samples: final_samples,
+            sample_rate: TARGET_SAMPLE_RATE,
+        },
+        captured_secs: conditioned.len() as f32 / TARGET_SAMPLE_RATE as f32,
+        loudest: loudest_window(&conditioned, TARGET_SAMPLE_RATE),
     })
 }
 
@@ -500,6 +527,19 @@ pub fn high_pass_filter(samples: &[f32], sample_rate: u32, cutoff_hz: f64) -> Ve
     out
 }
 
+/// 25 ms, the block size in which loudness is measured.
+fn window_len(sample_rate: u32) -> usize {
+    (sample_rate / 40).max(1) as usize
+}
+
+/// RMS level of the loudest window, using the same windows as `trim_silence`.
+pub fn loudest_window(samples: &[f32], sample_rate: u32) -> f32 {
+    samples
+        .chunks_exact(window_len(sample_rate))
+        .map(rms)
+        .fold(0.0, f32::max)
+}
+
 /// Energy-based head/tail silence trim with leading/trailing margin so
 /// first and last syllables aren't clipped.
 pub fn trim_silence(
@@ -512,7 +552,7 @@ pub fn trim_silence(
     if samples.is_empty() {
         return Vec::new();
     }
-    let window = (sample_rate / 40).max(1) as usize; // 25 ms
+    let window = window_len(sample_rate);
     let margin_lead = (sample_rate as f32 * leading_margin_secs) as usize;
     let margin_trail = (sample_rate as f32 * trailing_margin_secs) as usize;
 
@@ -621,6 +661,31 @@ mod tests {
             .collect();
         let r = rms(&samples);
         assert!((r - (0.5f32).sqrt()).abs() < 0.05, "rms={}", r);
+    }
+
+    #[test]
+    fn loudest_window_finds_a_short_burst_in_silence() {
+        let mut samples = vec![0.001_f32; 16_000];
+        samples[8_000..8_400].fill(0.2);
+        assert!((loudest_window(&samples, 16_000) - 0.2).abs() < 1e-3);
+        assert_eq!(loudest_window(&[], 16_000), 0.0);
+    }
+
+    #[test]
+    fn quiet_recording_is_trimmed_to_nothing_but_keeps_its_length_and_level() {
+        // A 200 Hz tone at about half the silence threshold.
+        let samples = (0..32_000)
+            .map(|i| 0.007 * (2.0 * std::f32::consts::PI * i as f32 / 80.0).sin())
+            .collect();
+        let recording = finalize(Captured {
+            samples,
+            sample_rate: 16_000,
+            channels: 1,
+        })
+        .unwrap();
+        assert!(recording.pcm.samples.is_empty());
+        assert_eq!(recording.captured_secs, 2.0);
+        assert!(recording.loudest > 0.003 && recording.loudest < SILENCE_RMS);
     }
 
     #[test]

@@ -7,13 +7,14 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use parking_lot::Mutex;
 use tauri::{AppHandle, Manager};
 
-use crate::audio::{self, PcmBuffer, MAX_DURATION_SECS, MIN_DURATION_SECS};
+use crate::audio::{self, PcmBuffer, Recording, MAX_DURATION_SECS, MIN_DURATION_SECS};
 use crate::state::AppState;
 use crate::{
-    asr, compact_hud, emit_hud, expand_hud, history, live_transcript_enabled, paste, set_state,
-    settings, AppContext,
+    asr, compact_hud, emit_cleanup_status, emit_hud, expand_hud, history, hud_notice,
+    live_transcript_enabled, paste, set_state, settings, AppContext,
 };
 
 const PARTIAL_MIN_SECS: f32 = 0.45;
@@ -25,6 +26,16 @@ const PARTIAL_TAIL_SECS: f32 = 2.5;
 const PARTIAL_PREVIEW_CHARS: usize = 96;
 /// Releases shorter than this are treated as tap-to-toggle (e.g. mouse button → Cmd+/).
 const HOTKEY_HOLD_RELEASE_MS: u64 = 250;
+/// Shorter recordings with no speech are accidental taps, dropped without a message.
+const NO_SPEECH_NOTICE_SECS: f32 = 1.0;
+
+/// The live preview of one recording. Each recording gets a new one, so nothing
+/// carries over to the next.
+#[derive(Clone, Default)]
+pub(crate) struct PreviewSession {
+    cancel: Arc<AtomicBool>,
+    languages: Arc<Mutex<asr::PreviewLanguages>>,
+}
 
 fn release_should_stop_recording(press_at: Instant) -> bool {
     press_at.elapsed() >= Duration::from_millis(HOTKEY_HOLD_RELEASE_MS)
@@ -51,14 +62,35 @@ pub(crate) fn handle_press(app: AppHandle) {
     *ctx.ignore_hotkey_release.lock() = false;
     *ctx.paste_target_pid.lock() = paste::capture_frontmost_pid();
 
-    if let Err(e) = ctx.audio.start() {
+    let app_fail = app.clone();
+    let on_fail = move || {
+        // On the main thread, like the hotkey handlers, so the two never race.
+        let app = app_fail.clone();
+        let _ = app_fail.run_on_main_thread(move || recording_failed(app));
+    };
+    if let Err(e) = ctx.audio.start(on_fail) {
         tracing::error!("audio start failed: {:?}", e);
         set_state(&app, AppState::Error);
+        reset_to_idle_soon(app);
         return;
     }
     set_state(&app, AppState::Recording);
     expand_hud(&app);
     start_partial_transcription(app);
+}
+
+/// The microphone could not be opened, so stop showing a recording that isn't happening.
+fn recording_failed(app: AppHandle) {
+    let recording = app
+        .try_state::<AppContext>()
+        .is_some_and(|ctx| *ctx.state.lock() == AppState::Recording);
+    // If the hotkey was already released, `finish_recording` handles the state.
+    if recording {
+        stop_partial_transcription(&app);
+        set_state(&app, AppState::Error);
+        reset_to_idle_soon(app.clone());
+    }
+    hud_notice(&app, "Mic unavailable");
 }
 
 pub(crate) fn handle_release(app: AppHandle) {
@@ -105,7 +137,7 @@ fn finish_recording(app: AppHandle) {
         tracing::debug!("ignore finish while not recording");
         return;
     }
-    stop_partial_transcription(&app);
+    let preview = stop_partial_transcription(&app);
     set_state(&app, AppState::Processing);
 
     let app_clone = app.clone();
@@ -115,8 +147,8 @@ fn finish_recording(app: AppHandle) {
             None => return,
         };
 
-        let pcm = match ctx.audio.stop() {
-            Ok(p) => p,
+        let recording = match ctx.audio.stop() {
+            Ok(r) => r,
             Err(e) => {
                 tracing::error!("audio stop: {:?}", e);
                 set_state(&app_clone, AppState::Error);
@@ -125,39 +157,39 @@ fn finish_recording(app: AppHandle) {
             }
         };
 
-        if pcm.duration_secs() < MIN_DURATION_SECS {
-            tracing::info!("clip too short ({:.2}s); skipping", pcm.duration_secs());
-            set_state(&app_clone, AppState::Idle);
+        if recording.pcm.duration_secs() < MIN_DURATION_SECS {
+            skip_without_speech(&app_clone, &recording);
             return;
         }
 
-        let text = match transcribe(&ctx, &pcm) {
+        let known_language = preview.and_then(|p| p.languages.lock().agreed());
+        let text = match transcribe(&ctx, &recording.pcm, known_language) {
             Ok(t) => t,
             Err(e) => {
                 tracing::error!("transcription: {:?}", e);
                 set_state(&app_clone, AppState::Error);
-                save_failed_dictation(app_clone.clone(), pcm, e.to_string());
+                save_failed_dictation(app_clone.clone(), recording.pcm, e.to_string());
                 reset_to_idle_soon(app_clone.clone());
                 return;
             }
         };
 
         if text.trim().is_empty() {
-            tracing::info!("empty transcription; skipping paste");
-            set_state(&app_clone, AppState::Idle);
+            skip_without_speech(&app_clone, &recording);
             return;
         }
 
         let cleaned = ctx.cleaner.clean(&text);
+        emit_cleanup_status(&app_clone);
         // Before the paste, so the text is in History even if pasting fails.
-        save_dictation(pcm, text.clone(), cleaned.clone());
+        save_dictation(recording.pcm, text.clone(), cleaned.clone());
 
         if !crate::is_accessibility_trusted() {
             tracing::error!(
                 "accessibility permission missing; text copied to clipboard, paste skipped"
             );
             let _ = paste::copy_only(&app_clone, &cleaned);
-            emit_hud(&app_clone, "paste_blocked", "accessibility");
+            hud_notice(&app_clone, "Copied – ⌘V");
             set_state(&app_clone, AppState::Error);
             reset_to_idle_soon(app_clone.clone());
             return;
@@ -192,8 +224,27 @@ fn finish_recording(app: AppHandle) {
             text.len(),
             cleaned.len()
         );
+        if ctx.cleaner.take_off_notice() {
+            hud_notice(&app_clone, "AI cleanup off");
+        }
         set_state(&app_clone, AppState::Idle);
     });
+}
+
+/// End a dictation in which nothing was said. The logged level shows whether the
+/// silence threshold is too high for this microphone.
+fn skip_without_speech(app: &AppHandle, recording: &Recording) {
+    tracing::info!(
+        "no speech: recorded {:.2}s, kept {:.2}s, loudest level {:.4} (silence is {} or less)",
+        recording.captured_secs,
+        recording.pcm.duration_secs(),
+        recording.loudest,
+        audio::SILENCE_RMS
+    );
+    if recording.captured_secs >= NO_SPEECH_NOTICE_SECS {
+        hud_notice(app, "No speech heard");
+    }
+    set_state(app, AppState::Idle);
 }
 
 /// Add a finished dictation to History in the background. Its audio is kept only
@@ -219,7 +270,8 @@ fn save_failed_dictation(app: AppHandle, pcm: PcmBuffer, error: String) {
             return;
         };
         match history::append("", "", pcm.duration_secs(), Some(audio_path), Some(error)) {
-            Ok(_) => emit_hud(&app, "dictation_saved", ()),
+            // The audio can be retried from History.
+            Ok(_) => hud_notice(&app, "See History"),
             Err(e) => tracing::warn!("history append failed: {:?}", e),
         }
     });
@@ -246,11 +298,12 @@ pub(crate) fn retry_dictation(app: &AppHandle, id: &str) -> anyhow::Result<histo
     let pcm = audio::read_wav(Path::new(&audio_path))?;
 
     let ctx = app.state::<AppContext>();
-    let text = transcribe(&ctx, &pcm)?;
+    let text = transcribe(&ctx, &pcm, None)?;
     if text.trim().is_empty() {
         anyhow::bail!("no speech was recognized in this recording");
     }
     let cleaned = ctx.cleaner.clean(&text);
+    emit_cleanup_status(app);
     let keep_audio = settings::Settings::load().save_recordings;
     history::complete_retry(id, &text, &cleaned, keep_audio)?.ok_or_else(gone)
 }
@@ -264,7 +317,11 @@ pub(crate) fn current_language_mode() -> settings::LanguageMode {
     )
 }
 
-fn transcribe(ctx: &AppContext, pcm: &PcmBuffer) -> anyhow::Result<String> {
+fn transcribe(
+    ctx: &AppContext,
+    pcm: &PcmBuffer,
+    known_language: Option<&'static str>,
+) -> anyhow::Result<String> {
     let lang = current_language_mode();
     {
         // Clone out of the lock so a slow upload never blocks a settings change.
@@ -278,7 +335,7 @@ fn transcribe(ctx: &AppContext, pcm: &PcmBuffer) -> anyhow::Result<String> {
         guard.clone()
     };
     match transcriber {
-        Some(t) => t.transcribe(&pcm.samples, lang),
+        Some(t) => t.transcribe(&pcm.samples, lang, known_language),
         None => {
             tracing::warn!("whisper not ready yet");
             Err(anyhow::anyhow!(
@@ -305,10 +362,11 @@ fn partial_preview_tail(text: &str) -> String {
 
 fn start_partial_transcription(app: AppHandle) {
     cancel_partial_worker(&app);
-    let cancel = Arc::new(AtomicBool::new(false));
+    let session = PreviewSession::default();
     if let Some(ctx) = app.try_state::<AppContext>() {
-        *ctx.partial_cancel.lock() = Some(cancel.clone());
+        *ctx.preview.lock() = Some(session.clone());
     }
+    let PreviewSession { cancel, languages } = session;
 
     // Previews run one at a time on this thread; a pass in flight is aborted
     // through `cancel` as soon as the hotkey is released.
@@ -330,9 +388,14 @@ fn start_partial_transcription(app: AppHandle) {
                 break;
             }
 
-            // Without local Whisper (cloud backend) there's no preview, but the loop
-            // still watches the length cap, so ask for no audio tail.
-            let transcriber = ctx.asr.lock().clone();
+            // With live text off or without local Whisper (cloud backend) there's no
+            // preview, but the loop still watches the length cap, so ask for no audio
+            // tail. Checked every time: the setting can change mid-recording.
+            let transcriber = if live_transcript_enabled() {
+                ctx.asr.lock().clone()
+            } else {
+                None
+            };
             let tail_secs = if transcriber.is_some() {
                 PARTIAL_TAIL_SECS
             } else {
@@ -364,7 +427,7 @@ fn start_partial_transcription(app: AppHandle) {
                 current_language_mode(),
                 &cancel,
             ) {
-                Ok(Some(t)) => t,
+                Ok(Some(p)) => p,
                 Ok(None) => continue,
                 Err(e) => {
                     tracing::debug!("partial transcription failed: {:?}", e);
@@ -372,7 +435,11 @@ fn start_partial_transcription(app: AppHandle) {
                 }
             };
 
-            let preview = partial_preview_tail(&partial);
+            if let Some(language) = partial.detected_language {
+                languages.lock().add(language);
+            }
+
+            let preview = partial_preview_tail(&partial.text);
             if preview.is_empty() || preview == last_emitted || cancel.load(Ordering::Relaxed) {
                 continue;
             }
@@ -385,17 +452,16 @@ fn start_partial_transcription(app: AppHandle) {
     });
 }
 
-pub(crate) fn cancel_partial_worker(app: &AppHandle) {
-    if let Some(ctx) = app.try_state::<AppContext>() {
-        if let Some(cancel) = ctx.partial_cancel.lock().take() {
-            cancel.store(true, Ordering::Relaxed);
-        }
-    }
+pub(crate) fn cancel_partial_worker(app: &AppHandle) -> Option<PreviewSession> {
+    let session = app.try_state::<AppContext>()?.preview.lock().take()?;
+    session.cancel.store(true, Ordering::Relaxed);
+    Some(session)
 }
 
-fn stop_partial_transcription(app: &AppHandle) {
-    cancel_partial_worker(app);
+fn stop_partial_transcription(app: &AppHandle) -> Option<PreviewSession> {
+    let session = cancel_partial_worker(app);
     compact_hud(app);
+    session
 }
 
 fn reset_to_idle_soon(app: AppHandle) {

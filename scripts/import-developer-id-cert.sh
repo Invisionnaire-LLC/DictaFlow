@@ -23,11 +23,10 @@ if [[ ! -f "$CER" ]]; then
 fi
 
 cp "$CER" "$DEST"
-security import "$DEST" -k ~/Library/Keychains/login.keychain-db -T /usr/bin/codesign -T /usr/bin/security
+import_to_login_keychain "$DEST" -T /usr/bin/codesign -T /usr/bin/security
 
 if [[ -f "$KEY" ]]; then
-  security import "$KEY" -k ~/Library/Keychains/login.keychain-db -T /usr/bin/codesign -A 2>/dev/null || \
-    security import "$KEY" -k ~/Library/Keychains/login.keychain-db -T /usr/bin/codesign
+  import_to_login_keychain "$KEY" -T /usr/bin/codesign
 fi
 
 identity="$(resolve_developer_id_identity || true)"

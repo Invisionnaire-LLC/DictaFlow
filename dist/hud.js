@@ -23,14 +23,21 @@
 
     // The status label shows model-download progress and short notices.
     let statusTimer = null;
+    function clearStatus() {
+      clearTimeout(statusTimer);
+      statusTimer = null;
+      body.dataset.notice = '';
+      body.dataset.downloading = '';
+      downloadLabelEl.textContent = '';
+    }
+
+    // 2500 ms matches HUD_NOTICE_DURATION in main.rs.
     function flashStatus(text, ms = 2500) {
       clearTimeout(statusTimer);
+      body.dataset.notice = 'on';
       body.dataset.downloading = 'on';
       downloadLabelEl.textContent = text;
-      statusTimer = setTimeout(() => {
-        body.dataset.downloading = '';
-        downloadLabelEl.textContent = '';
-      }, ms);
+      statusTimer = setTimeout(clearStatus, ms);
     }
 
     function setDownloadProgress(pct) {
@@ -112,6 +119,8 @@
       await listen('state', (e) => {
         body.dataset.state = String(e.payload);
         if (e.payload !== 'recording') currentRms = 0;
+        // A new recording takes over the pill from a notice still on screen.
+        else if (statusTimer !== null) clearStatus();
         syncBars();
       });
       await listen('rms', (e) => {
@@ -131,15 +140,12 @@
         const style = String(e.payload);
         body.dataset.style = style === 'classic' || style === 'cursor' ? style : 'notch';
       });
-      // Accessibility is off, so the text was copied instead of pasted.
-      await listen('paste_blocked', () => flashStatus('Copied – ⌘V'));
-      // Transcription failed, but the audio can be retried from History.
-      await listen('dictation_saved', () => flashStatus('See History'));
+      await listen('notice', (e) => flashStatus(String(e.payload)));
       await listen('model_download_start', () => setDownloadProgress(0));
       await listen('model_download_progress', (e) => setDownloadProgress(e.payload));
       await listen('model_download_complete', () => setDownloadProgress(100));
       await listen('model_download_failed', () => {
-        clearTimeout(statusTimer);
+        clearStatus();
         downloadLabelEl.textContent = 'DL failed';
         body.dataset.downloading = 'on';
       });

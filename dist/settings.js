@@ -32,6 +32,7 @@
     const cleanupToggleEl = document.getElementById("cleanupToggle");
     const cleanupListEl = document.getElementById("cleanupList");
     const cleanupMsgEl = document.getElementById("cleanupMsg");
+    const cleanupStatusEl = document.getElementById("cleanupStatus");
     const cleanupModelLabelEl = document.getElementById("cleanupModelLabel");
     const cleanupHintEl = document.getElementById("cleanupHint");
     const cleanupSaveBtn = document.getElementById("cleanupSave");
@@ -67,6 +68,13 @@
       try {
         const h = await invoke("get_hotkey");
         currentEl.textContent = displayHotkey(h);
+        if (!(await invoke("check_hotkey"))) {
+          setMsg(
+            hkMsgEl,
+            `${displayHotkey(h)} is not working. Another app may be using it. Pick another shortcut, or close that app and save this one again.`,
+            "err"
+          );
+        }
       } catch (e) {
         currentEl.textContent = "(error)";
         console.error(e);
@@ -228,6 +236,18 @@
       await loadCleanupModels(cfg);
     }
     loadCleanupConfig();
+
+    // How the last cleanup attempt went, including the one made at startup.
+    function showCleanupStatus({ working, reason }) {
+      if (working === null) {
+        setMsg(cleanupStatusEl, "AI cleanup has not been checked yet.");
+      } else if (working) {
+        setMsg(cleanupStatusEl, "AI cleanup is working.", "ok");
+      } else {
+        setMsg(cleanupStatusEl, `Last AI cleanup failed. ${reason} Dictations still get rules cleanup.`, "err");
+      }
+    }
+    invoke("get_cleanup_status").then(showCleanupStatus).catch(console.error);
 
     async function loadLaunchAtLogin() {
       try {
@@ -550,26 +570,37 @@
     const modelDownloadCard = document.getElementById("modelDownloadCard");
     const modelDownloadBar = document.getElementById("modelDownloadBar");
     const modelDownloadMeta = document.getElementById("modelDownloadMeta");
+    const modelDownloadRetry = document.getElementById("modelDownloadRetry");
 
-    function setModelDownloadUi(active, pct = 0, message = "") {
+    function setModelDownloadUi(active, pct = 0, message = "", canRetry = false) {
       modelDownloadCard.hidden = !active;
       modelDownloadBar.style.width = `${Math.max(0, Math.min(100, pct))}%`;
       modelDownloadMeta.textContent = message || `${pct}%`;
+      modelDownloadRetry.hidden = !canRetry;
     }
 
     async function refreshModelDownloadStatus() {
       try {
         const status = await invoke("get_whisper_model_status");
-        if (status === "ready") {
+        if (status === "ready" || status === "not_needed") {
           setModelDownloadUi(false);
         } else if (status === "downloading") {
           setModelDownloadUi(true, 0, "Downloading…");
         } else {
-          setModelDownloadUi(true, 0, "Waiting to start download…");
+          setModelDownloadUi(true, 0, "The speech model is not downloaded yet.", true);
         }
       } catch (_) {}
     }
     refreshModelDownloadStatus();
+
+    modelDownloadRetry.addEventListener("click", async () => {
+      setModelDownloadUi(true, 0, "Starting download…");
+      try {
+        await invoke("retry_model_download");
+      } catch (err) {
+        setModelDownloadUi(true, 0, `Download failed: ${err}`, true);
+      }
+    });
 
     if (tauri.event?.listen) {
       // Track unlisten handles so re-opening Settings doesn't stack duplicate listeners.
@@ -586,8 +617,9 @@
         setModelDownloadUi(false);
       }));
       track(tauri.event.listen("model_download_failed", (e) => {
-        setModelDownloadUi(true, 0, `Download failed: ${e.payload || "unknown error"}`);
+        setModelDownloadUi(true, 0, `Download failed: ${e.payload || "unknown error"}`, true);
       }));
+      track(tauri.event.listen("cleanup_status", (e) => showCleanupStatus(e.payload)));
       window.addEventListener("beforeunload", () => {
         for (const un of unlistens) {
           try { un(); } catch (_) {}
@@ -772,6 +804,8 @@
             : `Using ${backend} API. Audio will be sent to the cloud on each dictation.`,
           "ok"
         );
+        // Cloud doesn't use the local model, so don't keep offering its download.
+        if (backend !== "local") setModelDownloadUi(false);
         // Reload from the backend so state reflects what was actually stored
         // (confirmed model, key field cleared, has_key refreshed).
         await loadAsrConfig();

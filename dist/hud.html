@@ -178,6 +178,9 @@
       padding: 0 8px;
     }
 
+    /* A notice gets the whole pill: "No speech heard" only fits 110px without the icon. */
+    body[data-notice="on"] :is(#mic, #spinner, #preview) { display: none !important; }
+
     @keyframes spin { to { transform: rotate(360deg); } }
   </style>
 </head>

@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use anyhow::{anyhow, Result};
+use anyhow::{anyhow, Context, Result};
 use once_cell::sync::Lazy;
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
@@ -173,7 +173,8 @@ impl Settings {
     {
         let path = settings_path().ok_or_else(|| anyhow!("no settings path"))?;
         crate::fs_util::with_file_lock(&path, "settings.lock", || {
-            let mut settings = read_settings_file(&path).unwrap_or_default();
+            // Falling back to defaults here would overwrite settings we couldn't read.
+            let mut settings = read_settings_file(&path).context("read settings")?;
             patch(&mut settings);
             if cfg!(target_os = "macos") {
                 settings.transcription_api_key = None;
@@ -207,13 +208,13 @@ impl Settings {
 }
 
 fn read_settings_file(path: &Path) -> Result<Settings> {
-    let raw = match fs::read_to_string(path) {
+    let raw = match fs::read(path) {
         Ok(raw) => raw,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Settings::default()),
         Err(e) => return Err(e.into()),
     };
 
-    match serde_json::from_str::<Settings>(&raw) {
+    match serde_json::from_slice::<Settings>(&raw) {
         Ok(settings) => Ok(settings),
         Err(e) => {
             crate::fs_util::backup_corrupt_file(path, "settings");
@@ -307,6 +308,28 @@ mod tests {
     fn recordings_are_not_kept_unless_turned_on() {
         let old_file: Settings = serde_json::from_str(r#"{"input_device":null}"#).unwrap();
         assert!(!old_file.save_recordings);
+    }
+
+    #[test]
+    fn update_fails_instead_of_replacing_settings_it_cannot_read() {
+        // A folder in place of the file gives a read error on every platform.
+        let path = settings_path().unwrap();
+        fs::create_dir_all(&path).unwrap();
+        let mut patched = false;
+        assert!(Settings::update(|_| patched = true).is_err());
+        assert!(!patched && path.is_dir());
+        fs::remove_dir(&path).unwrap();
+    }
+
+    #[test]
+    fn damaged_settings_are_backed_up_even_when_not_utf8() {
+        let dir = crate::fs_util::app_dir().unwrap().join("damaged-settings");
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        fs::write(&path, b"\xff\xfe{").unwrap();
+        assert!(read_settings_file(&path).is_ok());
+        assert!(!path.exists());
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
     }
 
     #[test]

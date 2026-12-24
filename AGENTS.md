@@ -58,6 +58,7 @@ src-tauri/
       mod.rs             Hybrid cleaner (reglas + LLM), trait Cleaner, set_backend
       prompt.rs          Prompt/strip compartido entre backends
       rules.rs           Limpieza por reglas (sin LLM)
+      status.rs          Si la limpieza con IA funciona y, si no, por qué (Settings + aviso en la pastilla)
       ollama.rs          Cliente Ollama: /api/generate y /api/tags
       lmstudio.rs        Cliente LM Studio: /v1/chat/completions y /v1/models
     settings.rs          Persistencia de settings (JSON, cache en memoria) + LanguageMode
@@ -72,15 +73,17 @@ src-tauri/
 scripts/                 Firma Developer ID + notarización + release App Store
 docs/PRIVACY-POLICY.md   Política de privacidad
 SECURITY.md              Cómo reportar vulnerabilidades + modelo de seguridad
+DECISIONS.md             Por qué la app funciona así; leer antes de cambiar un comportamiento y añadir las decisiones nuevas
 ```
 
 ### Comandos Tauri expuestos (`generate_handler!`)
-- Hotkey: `get_hotkey`, `set_hotkey`
+- Hotkey: `get_hotkey`, `check_hotkey`, `set_hotkey`
 - Transcripción: `get_transcription_config`, `set_transcription_config`,
-  `get_transcription_language`, `set_transcription_language`, `get_whisper_model_status`
+  `get_transcription_language`, `set_transcription_language`, `get_whisper_model_status`,
+  `retry_model_download`
 - Vocabulario/diccionario: `get_vocabulary`, `set_vocabulary`, `list_dictionary`,
   `add_dictionary_entry`, `delete_dictionary_entry`
-- Cleanup: `get_cleanup_config`, `list_cleanup_models`, `set_cleanup_model`, `set_cleanup_backend`
+- Cleanup: `get_cleanup_config`, `get_cleanup_status`, `list_cleanup_models`, `set_cleanup_model`, `set_cleanup_backend`
 - HUD/UX: `get_hud_style`, `set_hud_style`, `get_live_transcript`, `set_live_transcript`,
   `get_hud_always_on_top`, `set_hud_always_on_top`, `reset_hud_position`, `get_auto_submit`, `set_auto_submit`,
   `get_save_recordings`, `set_save_recordings`
@@ -128,7 +131,7 @@ Desde `src-tauri/`:
 cargo fmt --check
 cargo check
 cargo clippy --all-targets -- -D warnings   # CI trata warnings como errores
-cargo test                                  # ~68 tests
+cargo test                                  # ~110 tests; nunca tocan los datos reales
 cargo tauri build                    # produce el .app
 ```
 El bundle queda en `src-tauri/target/release/bundle/macos/DictaFlow.app`.

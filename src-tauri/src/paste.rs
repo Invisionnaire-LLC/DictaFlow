@@ -90,10 +90,12 @@ fn paste_on_main(text: &str, target_pid: Option<i32>) -> Result<()> {
         }
 
         let mut clipboard = Clipboard::new().context("clipboard init")?;
-        let previous = clipboard.get_text().ok();
+        let board = pasteboard::general();
+        let previous = pasteboard::Snapshot::take(board);
         clipboard
             .set_text(text.to_string())
             .context("clipboard write")?;
+        let transcript_change = pasteboard::change_count(board);
 
         thread::sleep(Duration::from_millis(30));
         macos::synth_paste_cgevent(target_pid).context("synth paste")?;
@@ -109,7 +111,7 @@ fn paste_on_main(text: &str, target_pid: Option<i32>) -> Result<()> {
             tracing::info!("paste via clipboard+cmd+v ({}, {:?})", text.len(), outcome);
         }
 
-        restore_clipboard_unless_confirmed(&mut clipboard, previous.as_deref(), outcome);
+        finish_clipboard(board, previous, transcript_change, outcome);
 
         Ok(())
     }
@@ -165,16 +167,20 @@ fn paste_wayland(text: &str) -> Result<()> {
     Ok(())
 }
 
-// Paste verification only exists on macOS.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn restore_clipboard_unless_confirmed(
-    clipboard: &mut Clipboard,
-    previous: Option<&str>,
+/// Put the previous contents back after a confirmed paste; otherwise leave the
+/// transcript there. `transcript_change` is the change count right after writing it.
+#[cfg(target_os = "macos")]
+fn finish_clipboard(
+    board: pasteboard::Board,
+    previous: Option<pasteboard::Snapshot>,
+    transcript_change: isize,
     outcome: PasteOutcome,
 ) {
     if should_restore_previous_clipboard(outcome) {
-        if let Some(prev) = previous {
-            let _ = clipboard.set_text(prev.to_string());
+        if pasteboard::change_count(board) != transcript_change {
+            tracing::info!("clipboard changed during the paste; leaving it alone");
+        } else if previous.is_some_and(|previous| !previous.restore(board)) {
+            tracing::warn!("could not restore the previous clipboard");
         }
         return;
     }
@@ -630,6 +636,126 @@ mod macos {
     }
 }
 
+/// Saving and restoring everything on a pasteboard, not just its text.
+#[cfg(target_os = "macos")]
+#[allow(deprecated)]
+mod pasteboard {
+    use std::time::{Duration, Instant};
+
+    use cocoa::appkit::NSPasteboardTypeString;
+    use cocoa::base::id;
+    use cocoa::foundation::NSString;
+    use objc::rc::{autoreleasepool, StrongPtr};
+    use objc::runtime::{BOOL, NO, YES};
+    use objc::{class, msg_send, sel, sel_impl};
+
+    /// An `NSPasteboard`.
+    pub type Board = id;
+
+    /// Room for a full-screen screenshot of a 6K display (about 80 MB uncompressed).
+    const MAX_BYTES: usize = 256 * 1024 * 1024;
+    /// Apps like Excel offer many formats and only build each one when it is read.
+    const MAX_READ_TIME: Duration = Duration::from_secs(2);
+
+    pub fn general() -> Board {
+        unsafe { msg_send![class!(NSPasteboard), generalPasteboard] }
+    }
+
+    /// Goes up every time any app replaces the contents.
+    pub fn change_count(board: Board) -> isize {
+        unsafe { msg_send![board, changeCount] }
+    }
+
+    /// An `NSArray` of new `NSPasteboardItem`s holding copies of all the data.
+    pub struct Snapshot(StrongPtr);
+
+    impl Snapshot {
+        /// `None` when there is nothing to put back. Contents over the size or time
+        /// limit are reduced to their plain text.
+        pub fn take(board: Board) -> Option<Self> {
+            Self::take_within(board, MAX_BYTES, MAX_READ_TIME)
+        }
+
+        pub fn take_within(board: Board, max_bytes: usize, max_time: Duration) -> Option<Self> {
+            autoreleasepool(|| unsafe {
+                let copies = StrongPtr::new(msg_send![class!(NSMutableArray), new]);
+                if !copy_items(board, *copies, max_bytes, max_time) {
+                    tracing::info!("clipboard too large or slow to save; keeping only its text");
+                    let _: () = msg_send![*copies, removeAllObjects];
+                    let copy = StrongPtr::new(msg_send![class!(NSPasteboardItem), new]);
+                    copy_type(board, *copy, NSPasteboardTypeString);
+                    add_unless_empty(*copies, *copy);
+                }
+                (count(*copies) > 0).then_some(Self(copies))
+            })
+        }
+
+        /// Replace the contents of `board`. Takes `self` because AppKit raises an
+        /// exception if the same items are written twice.
+        pub fn restore(self, board: Board) -> bool {
+            autoreleasepool(|| unsafe {
+                let _: isize = msg_send![board, clearContents];
+                let written: BOOL = msg_send![board, writeObjects: *self.0];
+                written == YES
+            })
+        }
+    }
+
+    /// Copy every item into `copies`. `false` when a limit was reached first.
+    unsafe fn copy_items(board: Board, copies: id, max_bytes: usize, max_time: Duration) -> bool {
+        let started = Instant::now();
+        let promise = NSString::alloc(cocoa::base::nil).init_str("com.apple.pasteboard.promised");
+        let promise = StrongPtr::new(promise);
+        let mut bytes = 0;
+
+        let items: id = msg_send![board, pasteboardItems];
+        for i in 0..count(items) {
+            let item: id = msg_send![items, objectAtIndex: i];
+            let copy = StrongPtr::new(msg_send![class!(NSPasteboardItem), new]);
+            let types: id = msg_send![item, types];
+            for t in 0..count(types) {
+                let kind: id = msg_send![types, objectAtIndex: t];
+                // Reading a file promise makes its app write the file, and the
+                // promise ends with the old clipboard anyway.
+                let promised: BOOL = msg_send![kind, hasPrefix: *promise];
+                if promised != NO {
+                    continue;
+                }
+                if started.elapsed() >= max_time {
+                    return false;
+                }
+                bytes += copy_type(item, *copy, kind);
+                if bytes > max_bytes {
+                    return false;
+                }
+            }
+            add_unless_empty(copies, *copy);
+        }
+        true
+    }
+
+    /// Copy one type's data from an item or pasteboard and return its size. The data
+    /// can be nil (its app quit or failed to provide it), and AppKit rejects nil.
+    unsafe fn copy_type(from: id, to: id, kind: id) -> usize {
+        let data: id = msg_send![from, dataForType: kind];
+        if data.is_null() {
+            return 0;
+        }
+        let _: BOOL = msg_send![to, setData: data forType: kind];
+        msg_send![data, length]
+    }
+
+    unsafe fn add_unless_empty(copies: id, copy: id) {
+        if count(msg_send![copy, types]) > 0 {
+            let _: () = msg_send![copies, addObject: copy];
+        }
+    }
+
+    unsafe fn count(array: id) -> usize {
+        msg_send![array, count]
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{classify_paste_result, PasteOutcome};
@@ -712,5 +838,191 @@ mod tests {
         assert!(is_terminal_bundle_id("com.mitchellh.ghostty"));
         assert!(!is_terminal_bundle_id("com.apple.Safari"));
         assert!(!is_terminal_bundle_id("com.invisionnaire.dictaflow"));
+    }
+}
+
+/// These only use private pasteboards, never the user's clipboard.
+#[cfg(all(test, target_os = "macos"))]
+#[allow(deprecated)]
+mod pasteboard_tests {
+    use std::time::Duration;
+
+    use cocoa::base::{id, nil};
+    use cocoa::foundation::{NSData, NSString};
+    use objc::rc::autoreleasepool;
+    use objc::runtime::{BOOL, NO};
+    use objc::{class, msg_send, sel, sel_impl};
+
+    use super::pasteboard::{change_count, Snapshot};
+    use super::{finish_clipboard, PasteOutcome};
+
+    const TEXT: &str = "public.utf8-plain-text";
+    const LONG: Duration = Duration::from_secs(60);
+
+    type Items = Vec<Vec<(String, Vec<u8>)>>;
+
+    struct TestBoard(id);
+
+    impl TestBoard {
+        fn new(items: &Items) -> Self {
+            let board = Self(unsafe {
+                let board: id = msg_send![class!(NSPasteboard), pasteboardWithUniqueName];
+                msg_send![board, retain]
+            });
+            board.write(items);
+            board
+        }
+
+        fn write(&self, items: &Items) {
+            autoreleasepool(|| unsafe {
+                let objects: id = msg_send![class!(NSMutableArray), array];
+                for types in items {
+                    let item: id = msg_send![class!(NSPasteboardItem), new];
+                    let item: id = msg_send![item, autorelease];
+                    for (kind, bytes) in types {
+                        let data = NSData::dataWithBytes_length_(
+                            nil,
+                            bytes.as_ptr().cast(),
+                            bytes.len() as u64,
+                        );
+                        let kind = NSString::alloc(nil).init_str(kind);
+                        let kind: id = msg_send![kind, autorelease];
+                        let ok: BOOL = msg_send![item, setData: data forType: kind];
+                        assert!(ok != NO);
+                    }
+                    let _: () = msg_send![objects, addObject: item];
+                }
+                let _: isize = msg_send![self.0, clearContents];
+                let ok: BOOL = msg_send![self.0, writeObjects: objects];
+                assert!(ok != NO);
+            })
+        }
+
+        fn read(&self) -> Items {
+            autoreleasepool(|| unsafe {
+                let items: id = msg_send![self.0, pasteboardItems];
+                let count: usize = msg_send![items, count];
+                (0..count)
+                    .map(|i| {
+                        let item: id = msg_send![items, objectAtIndex: i];
+                        let types: id = msg_send![item, types];
+                        let count: usize = msg_send![types, count];
+                        (0..count)
+                            .map(|t| {
+                                let kind: id = msg_send![types, objectAtIndex: t];
+                                let data: id = msg_send![item, dataForType: kind];
+                                let name = std::ffi::CStr::from_ptr(kind.UTF8String());
+                                let len = data.length() as usize;
+                                let bytes = if len == 0 {
+                                    Vec::new()
+                                } else {
+                                    std::slice::from_raw_parts(data.bytes().cast(), len).to_vec()
+                                };
+                                (name.to_str().unwrap().to_string(), bytes)
+                            })
+                            .collect()
+                    })
+                    .collect()
+            })
+        }
+    }
+
+    impl Drop for TestBoard {
+        fn drop(&mut self) {
+            unsafe {
+                let _: () = msg_send![self.0, releaseGlobally];
+                let _: () = msg_send![self.0, release];
+            }
+        }
+    }
+
+    fn item(types: &[(&str, &[u8])]) -> Vec<(String, Vec<u8>)> {
+        types
+            .iter()
+            .map(|(kind, bytes)| (kind.to_string(), bytes.to_vec()))
+            .collect()
+    }
+
+    fn transcript() -> Items {
+        vec![item(&[(TEXT, b"transcript")])]
+    }
+
+    /// An image, two files, and rich text with a private and an empty type.
+    fn mixed_contents() -> Items {
+        vec![
+            item(&[("public.png", b"\x89PNG\0\xff"), ("public.tiff", b"II*\0")]),
+            item(&[("public.file-url", b"file:///tmp/a.txt")]),
+            item(&[("public.file-url", b"file:///tmp/b.txt")]),
+            item(&[
+                ("public.rtf", b"{\\rtf1 hola}"),
+                (TEXT, "hola ñ".as_bytes()),
+                ("dyn.ah62d4rv4gu80u2pxf34063dfsmt1g25tsmwu", b"private"),
+                ("org.nspasteboard.ConcealedType", b""),
+            ]),
+        ]
+    }
+
+    #[test]
+    fn confirmed_paste_restores_every_item_and_type() {
+        for contents in [mixed_contents(), vec![item(&[(TEXT, b"just text")])]] {
+            let board = TestBoard::new(&contents);
+            // Not `contents`: AppKit offers a UTF-16 text of its own next to RTF.
+            let before = board.read();
+            assert_eq!(before.len(), contents.len());
+            let previous = Snapshot::take(board.0);
+            board.write(&transcript());
+            let change = change_count(board.0);
+            finish_clipboard(board.0, previous, change, PasteOutcome::Confirmed);
+            assert_eq!(board.read(), before);
+        }
+    }
+
+    #[test]
+    fn transcript_stays_when_not_confirmed_or_nothing_was_saved() {
+        for (contents, outcome) in [
+            (mixed_contents(), PasteOutcome::Unverified),
+            (mixed_contents(), PasteOutcome::Failed),
+            (vec![], PasteOutcome::Confirmed),
+        ] {
+            let board = TestBoard::new(&contents);
+            let previous = Snapshot::take(board.0);
+            board.write(&transcript());
+            finish_clipboard(board.0, previous, change_count(board.0), outcome);
+            assert_eq!(board.read(), transcript());
+        }
+    }
+
+    #[test]
+    fn something_copied_during_the_paste_is_kept() {
+        let board = TestBoard::new(&mixed_contents());
+        let previous = Snapshot::take(board.0);
+        board.write(&transcript());
+        let change = change_count(board.0);
+        let copied = vec![item(&[(TEXT, b"copied meanwhile")])];
+        board.write(&copied);
+        finish_clipboard(board.0, previous, change, PasteOutcome::Confirmed);
+        assert_eq!(board.read(), copied);
+    }
+
+    #[test]
+    fn contents_over_a_limit_keep_only_their_text() {
+        let text_only = vec![item(&[(TEXT, "hola ñ".as_bytes())])];
+        for (max_bytes, max_time) in [(10, LONG), (usize::MAX, Duration::ZERO)] {
+            let board = TestBoard::new(&mixed_contents());
+            let previous = Snapshot::take_within(board.0, max_bytes, max_time).unwrap();
+            assert!(previous.restore(board.0));
+            assert_eq!(board.read(), text_only);
+        }
+
+        let image = TestBoard::new(&vec![item(&[("public.png", b"too large")])]);
+        assert!(Snapshot::take_within(image.0, 3, LONG).is_none());
+    }
+
+    #[test]
+    fn file_promises_are_not_read() {
+        let promise = ("com.apple.pasteboard.promised-file-url", &b"x"[..]);
+        let board = TestBoard::new(&vec![item(&[promise, (TEXT, b"name")]), item(&[promise])]);
+        assert!(Snapshot::take(board.0).unwrap().restore(board.0));
+        assert_eq!(board.read(), vec![item(&[(TEXT, b"name")])]);
     }
 }

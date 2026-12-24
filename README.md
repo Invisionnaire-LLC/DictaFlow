@@ -243,11 +243,8 @@ macOS signing and permissions pitfalls, settings format, and project rules.
 
 - **A signed, notarized download**, so you can install it without building.
 - **Real testing on Windows and Linux.**
-- **Keep everything on the clipboard**: today, pasting saves and restores
-  only text, so a copied image is replaced.
 - **Faster live preview** by reusing Whisper's working memory between passes.
 - **Longer dictations** than 60 seconds.
-- **A checksum on the model download**, not just its size.
 
 ## License
 

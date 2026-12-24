@@ -557,7 +557,7 @@
         </header>
 
         <div id="modelDownloadCard" class="card" hidden>
-          <div class="card-title">Downloading speech model</div>
+          <div class="card-title">Speech model</div>
           <p class="hint" style="margin-top:0;margin-bottom:8px">
             Whisper large-v3-turbo (~1.5 GB) downloads once on first launch. Dictation works after this finishes.
           </p>
@@ -565,6 +565,7 @@
             <div id="modelDownloadBar" class="progress-fill"></div>
           </div>
           <p id="modelDownloadMeta" class="download-meta">Starting…</p>
+          <button id="modelDownloadRetry" class="primary" type="button" style="margin-top:12px" hidden>Retry download</button>
         </div>
 
         <div class="card">
@@ -615,6 +616,7 @@
         <div class="card">
           <div class="card-title">Cleanup engine</div>
           <p class="hint" style="margin-top:0;margin-bottom:12px">Polishes the transcript after rules cleanup. Rules always run first.</p>
+          <div id="cleanupStatus" class="msg" style="margin-top:0;margin-bottom:12px" aria-live="polite"></div>
 
           <div class="field">
             <label for="cleanupBackend">Engine</label>
