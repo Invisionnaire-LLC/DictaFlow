@@ -28,6 +28,9 @@
     "copyright": "Copyright (c) 2026 Invisionnaire",
     "shortDescription": "Local-first dictation tool",
     "longDescription": "Hold a hotkey, speak, release. DictaFlow transcribes locally with Whisper and cleans up with Ollama.",
+    "windows": {
+      "webviewInstallMode": { "type": "embedBootstrapper" }
+    },
     "macOS": {
       "signingIdentity": null,
       "entitlements": "./Entitlements.plist",

@@ -186,7 +186,6 @@ impl Settings {
         }
     }
 
-    #[cfg(target_os = "macos")]
     pub fn checks_for_updates(&self) -> bool {
         self.check_for_updates.unwrap_or(true)
     }

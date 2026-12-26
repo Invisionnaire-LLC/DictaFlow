@@ -76,7 +76,9 @@ src-tauri/
   Info.plist
 scripts/                 Firma Developer ID + notarización + release App Store
   release.sh             Publica una versión (o `--test-build`: compila y prueba sin publicar)
-  smoke-macos.sh         Abre una app ya compilada con una carpeta temporal y comprueba que funciona
+  build-server-setup.sh  Prepara (una vez) los compiladores de Windows y Linux en la máquina de builds
+  build-on-server.sh     Compila Windows o Linux allí; lo lanza release.sh
+  smoke-{macos,linux,wine}.sh  Abren una app ya compilada con una carpeta temporal y comprueban que funciona
 docs/PRIVACY-POLICY.md   Política de privacidad
 SECURITY.md              Cómo reportar vulnerabilidades + modelo de seguridad
 DECISIONS.md             Por qué la app funciona así; leer antes de cambiar un comportamiento y añadir las decisiones nuevas
@@ -150,12 +152,12 @@ El bundle queda en `src-tauri/target/release/bundle/macos/DictaFlow.app`
 
 ### Publicar una versión
 
-`./scripts/release.sh 1.0.1 --notes "- Qué cambió"` hace commit, push, tag y publica: las apps
-instaladas la ofrecen en unas horas. **Pide permiso explícito cada vez**; prepararla no es permiso
+`./scripts/release.sh 1.0.1 --notes "- Qué cambió"` hace commit, push, tag y publica para Mac, Windows y Linux
+a la vez, o para ninguno si uno falla: las apps instaladas la ofrecen en unas horas. **Pide permiso explícito cada vez**; prepararla no es permiso
 para publicarla. `--test-build` hace lo mismo sin publicar nada. Las llaves viven fuera del repo, en
 `~/.config/dictaflow/`: nunca las imprimas ni las copies aquí.
 
-Las actualizaciones solo funcionan en un `.app` compilado con `updater.key`. No cambies la `pubkey`
+Las actualizaciones solo funcionan en paquetes firmados con `updater.key`. No cambies la `pubkey`
 de `tauri.conf.json`: las apps instaladas rechazarían todas las versiones siguientes.
 
 Listar modelos Ollama instalados:

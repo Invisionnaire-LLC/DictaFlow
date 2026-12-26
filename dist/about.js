@@ -1,4 +1,6 @@
 (async () => {
+  document.getElementById("platform").textContent = DF.PLATFORM;
+
   const tauri = await DF.tauri();
   if (!tauri) return;
   const { invoke } = tauri.core;

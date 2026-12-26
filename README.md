@@ -1,13 +1,14 @@
 # DictaFlow
 
-DictaFlow is a dictation app that lives in your menu bar. Hold **Option+Space**
-(or any hotkey you pick), say what you want to write, and release. It
-transcribes what you said with Whisper, fixes the punctuation, drops the "um"s
-and "uh"s, and pastes the text wherever your cursor is: Notes, Slack, a
-browser, your editor, a terminal.
+DictaFlow is a dictation app for Mac, Windows and Linux that lives in your menu
+bar or tray. Hold **Option+Space** (**Alt+Space** on Windows and Linux, or
+any hotkey you pick), say what you want to write, and release. It transcribes
+what you said with Whisper, fixes the punctuation, drops the "um"s and "uh"s, and
+pastes the text wherever your cursor is: Notes, Slack, a browser, your editor, a
+terminal.
 
-Everything runs on your Mac by default. Your voice never leaves it unless you
-choose a cloud backend in Settings.
+Everything runs on your computer by default. Your voice never leaves it unless
+you choose a cloud backend in Settings.
 
 ## What's in here
 
@@ -15,7 +16,7 @@ choose a cloud backend in Settings.
 |------|------------|
 | **The app** (`src-tauri`) | A [Tauri](https://tauri.app) app written in Rust: the hotkey, the microphone, Whisper, the cleanup and the paste. |
 | **The windows** (`dist`) | Plain HTML and JavaScript, no framework: the floating HUD, Settings, History and About. |
-| **Release tooling** (`scripts`) | Signing, notarization and Mac App Store scripts for macOS builds. |
+| **Release tooling** (`scripts`) | Building, signing and releasing for each platform. |
 
 ## What it does
 
@@ -37,7 +38,7 @@ styles under **Settings → Appearance**:
 
 - **Notch**: a slim bar at the top of the screen.
 - **Classic**: a pill near the bottom, with a live waveform. Drag it anywhere.
-- **Cursor**: follows your mouse, across monitors.
+- **Cursor** (on a Mac): follows your mouse, across monitors.
 
 With **live transcript** on, the HUD shows the words as you say them.
 
@@ -92,7 +93,7 @@ Hotkey up
 16 kHz mono, DC removed, 80 Hz high-pass, silence trimmed
      │
      ▼
-Whisper large-v3-turbo on your GPU (Metal)   or   Groq / OpenAI, if you chose them
+Whisper large-v3-turbo on your GPU   or   Groq / OpenAI, if you chose them
      │
      ▼
 Rules ──▶ your corrections ──▶ Ollama / LM Studio (800 ms, optional)
@@ -121,13 +122,12 @@ Paste at the cursor ──▶ saved to History
 
 ### Updates
 
-On a Mac, DictaFlow looks for a new version when it starts and every four
-hours. When there is one, a small window shows what changed, without taking
+DictaFlow looks for a new version when it starts and every four hours. When there is one, a small window shows what changed, without taking
 focus from what you're doing. Nothing is downloaded until you click **Install
 and Restart**, every update must carry our signature, and a dictation is never
 interrupted.
 
-You can also use **Check for Updates…** in the menu bar, or turn the automatic
+You can also use **Check for Updates…** in the DictaFlow menu, or turn the automatic
 check off under **Settings → Startup**.
 
 ### Cloud transcription (optional)
@@ -140,14 +140,26 @@ model is unloaded to free memory.
 
 ## Get started
 
-**[Download DictaFlow for Mac](https://storage.bml.gg/dictaflow-releases/DictaFlow-arm64.dmg)**
-(Apple silicon), open it and drag DictaFlow to Applications. Then continue
-with step 2 below. New versions install from inside the app.
+| | Works on | Download |
+|---|---|---|
+| Mac | Apple silicon, macOS 12 or later | [DictaFlow-arm64.dmg](https://storage.bml.gg/dictaflow-releases/DictaFlow-arm64.dmg) |
+| Windows | Windows 10 or 11, 64-bit | [DictaFlow-Setup.exe](https://storage.bml.gg/dictaflow-releases/DictaFlow-Setup.exe) |
+| Linux | 64-bit, Ubuntu 24.04 or as recent | [DictaFlow.AppImage](https://storage.bml.gg/dictaflow-releases/DictaFlow.AppImage) |
+
+New versions install from inside the app.
+
+- **Mac:** open the file, drag DictaFlow to Applications, and continue with step 2 below.
+- **Windows:** if SmartScreen asks, choose **More info**, then **Run anyway**.
+- **Linux:** make the file executable (`chmod +x DictaFlow.AppImage`) and run it. It needs
+  FUSE 2 (`libfuse2t64` on Ubuntu 24.04). On Wayland, see [LINUX.md](LINUX.md) for the hotkey
+  and pasting.
+- **Graphics:** on Windows and Linux, Whisper runs on any graphics card with a Vulkan driver
+  (NVIDIA, AMD or Intel). Without one, pick Groq or OpenAI under **Settings → Models**, because
+  the local model is slow on a processor alone.
 
 To build it yourself, you need:
 
-- A Mac with Apple silicon. Intel Macs, Windows and Linux build too, but get
-  much less testing (see below).
+- A Mac with Apple silicon. For Windows and Linux, see below.
 - [Rust](https://rustup.rs) (stable), [CMake](https://cmake.org) and the Xcode
   Command Line Tools (`xcode-select --install`).
 - Optional: [Ollama](https://ollama.com) or [LM Studio](https://lmstudio.ai)
@@ -203,12 +215,9 @@ keychain (Developer ID, then Apple Development, then ad-hoc), and installs it.
 <details>
 <summary><b>Windows and Linux</b></summary>
 
-Both build from the same code, with Whisper on CUDA (Windows) or Vulkan
-(Linux). They're less tested than macOS:
+Both build from the same code, with Whisper on Vulkan:
 
-- **Windows**: see [docs/BUILD-WINDOWS.md](docs/BUILD-WINDOWS.md). The default
-  build needs the NVIDIA CUDA Toolkit; the doc shows how to switch to a CPU
-  build.
+- **Windows**: see [docs/BUILD-WINDOWS.md](docs/BUILD-WINDOWS.md).
 - **Linux**: see [LINUX.md](LINUX.md), including Wayland, where global
   hotkeys depend on the compositor and you can bind a toggle command to a key
   instead.

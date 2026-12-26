@@ -37,3 +37,6 @@ src-tauri/.tauri-signing.local.json
 # Python
 __pycache__/
 *.pyc
+
+# How far a release is (scripts/release_progress.py)
+/release-progress.json*

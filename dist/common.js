@@ -17,7 +17,20 @@ window.DF = (() => {
       .replaceAll('"', "&quot;");
   }
 
+  // A file dropped on a window must not open in it.
+  for (const type of ["dragover", "drop"]) addEventListener(type, (e) => e.preventDefault());
+
   const IS_MAC = /Mac/.test(navigator.platform);
+  const PLATFORM = IS_MAC ? "macOS" : /Win/.test(navigator.platform) ? "Windows" : "Linux";
+  // Pages are written for the Mac. `data-elsewhere` holds the text for other systems;
+  // left empty, the element is only for Macs.
+  if (!IS_MAC) {
+    for (const el of document.querySelectorAll("[data-elsewhere]")) {
+      if (el.dataset.elsewhere) el.textContent = el.dataset.elsewhere;
+      else el.remove();
+    }
+  }
+
   const MAC_KEYS = { Alt: "Option", Meta: "Command" };
 
   /** "Option + Space" on macOS, "Alt + Space" elsewhere; `KeyD` → `D`. */
@@ -34,5 +47,5 @@ window.DF = (() => {
     el.className = kind ? `msg ${kind}` : "msg";
   }
 
-  return { tauri, escapeHtml, displayHotkey, setMsg };
+  return { PLATFORM, tauri, escapeHtml, displayHotkey, setMsg };
 })();

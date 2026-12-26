@@ -17,7 +17,6 @@ mod pipeline;
 mod secrets;
 mod settings;
 mod state;
-#[cfg(target_os = "macos")]
 mod updater;
 
 use std::fs::{File, OpenOptions};
@@ -461,17 +460,11 @@ fn main() {
             retry_model_download,
             get_build_info,
             get_cursor_hud_status,
-            #[cfg(target_os = "macos")]
             updater::get_update_status,
-            #[cfg(target_os = "macos")]
             updater::check_for_updates,
-            #[cfg(target_os = "macos")]
             updater::install_update,
-            #[cfg(target_os = "macos")]
             updater::close_update,
-            #[cfg(target_os = "macos")]
             updater::get_update_checks,
-            #[cfg(target_os = "macos")]
             updater::set_update_checks,
         ])
         .setup(|app| {
@@ -554,12 +547,9 @@ fn main() {
             spawn_control_socket(app.handle().clone());
             spawn_recordings_cleanup();
             spawn_initialization(app.handle().clone());
-            #[cfg(target_os = "macos")]
-            {
-                app.handle()
-                    .plugin(tauri_plugin_updater::Builder::new().build())?;
-                updater::start(app.handle().clone());
-            }
+            app.handle()
+                .plugin(tauri_plugin_updater::Builder::new().build())?;
+            updater::start(app.handle().clone());
 
             if registered.is_err() {
                 // Opens on the Shortcut panel, which explains the problem.
@@ -662,12 +652,10 @@ fn build_menu<R: Runtime>(
         Submenu::with_id_and_items(app, "mic_submenu", "Microphone", true, &mic_items)?;
 
     let mut items: Vec<&dyn IsMenuItem<R>> = vec![&about_item];
-    #[cfg(target_os = "macos")]
     let update_item = {
         let label = updater::menu_label(&updater::status());
         MenuItem::with_id(app, "update", label, true, None::<&str>)?
     };
-    #[cfg(target_os = "macos")]
     if updater::supported() {
         items.push(&update_item);
     }
@@ -725,7 +713,6 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
                         tracing::error!("history window: {:?}", e);
                     }
                 }
-                #[cfg(target_os = "macos")]
                 "update" => updater::open(app),
                 "quit" => app.exit(0),
                 id if id.starts_with("lang:") => {
@@ -794,16 +781,16 @@ fn build_hud(app: &AppHandle) -> tauri::Result<()> {
         .decorations(false)
         .transparent(true)
         .always_on_top(false)
-        .resizable(false)
+        // GTK gives a window that can't be resized at least 200 x 200 points.
+        .resizable(cfg!(target_os = "linux"))
         .skip_taskbar(true)
         .focused(false)
-        // On Windows, showing the pill would otherwise take focus from the app being
-        // dictated into.
-        .focusable(!cfg!(target_os = "windows"))
+        // Elsewhere, showing the pill would take focus from the app being dictated into.
+        .focusable(cfg!(target_os = "macos"))
         .shadow(false)
         // Undo must work on the first click, while another app is in front.
-        .accept_first_mouse(true)
-        .build()?;
+        .accept_first_mouse(true);
+    let window = without_file_drops(window).build()?;
 
     position_hud(&window);
     persist_legacy_hud_anchor(&window);
@@ -1026,6 +1013,18 @@ fn order_window_front(window: &WebviewWindow, focus: bool) {
     }
 }
 
+/// No window takes dropped files (common.js ignores them). On Windows, Tauri's handler for
+/// them also crashes in Wine, where the build is tested.
+fn without_file_drops<'a>(
+    window: WebviewWindowBuilder<'a, tauri::Wry, AppHandle>,
+) -> WebviewWindowBuilder<'a, tauri::Wry, AppHandle> {
+    if cfg!(windows) {
+        window.disable_drag_drop_handler()
+    } else {
+        window
+    }
+}
+
 fn auxiliary_windows_visible(app: &AppHandle) -> bool {
     ["settings", "about", "history", "update"]
         .iter()
@@ -1094,8 +1093,8 @@ fn auxiliary_window(
         .maximizable(false)
         .center()
         .visible(focus)
-        .focused(focus)
-        .build()?;
+        .focused(focus);
+    let window = without_file_drops(window).build()?;
 
     window.on_window_event(move |event| {
         if matches!(
@@ -1111,14 +1110,23 @@ fn auxiliary_window(
 
 /// The update window. Without `focus` it appears in front, but the app being used keeps
 /// the keyboard.
-#[cfg(target_os = "macos")]
 pub(crate) fn show_update(app: &AppHandle, focus: bool) -> tauri::Result<()> {
     let (label, page, title) = ("update", "update.html", "DictaFlow Update");
     if focus {
         return open_auxiliary_window(app, label, page, title, 460.0, 340.0);
     }
     let window = auxiliary_window(app, label, page, title, 460.0, 340.0, false)?;
-    app.run_on_main_thread(move || order_window_front(&window, false))
+    app.run_on_main_thread(move || {
+        #[cfg(target_os = "macos")]
+        order_window_front(&window, false);
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = window.set_focusable(false);
+            let _ = window.set_always_on_top(true);
+            let _ = window.show();
+            let _ = window.set_focusable(true);
+        }
+    })
 }
 
 fn hud_style() -> String {

@@ -1,7 +1,19 @@
 fn main() {
     tauri_build::build();
 
-    let git_hash = std::process::Command::new("git")
+    // The build machine gets the code without its git history, so the release passes the hash.
+    println!("cargo:rerun-if-env-changed=DICTAFLOW_COMMIT");
+    let git_hash = std::env::var("DICTAFLOW_COMMIT").ok().or_else(git_hash);
+    let git_hash = git_hash.unwrap_or_else(|| "unknown".to_string());
+
+    println!("cargo:rustc-env=DICTAFLOW_GIT_HASH={git_hash}");
+    rerun_on_new_commit();
+
+    link_clang_runtime_on_macos();
+}
+
+fn git_hash() -> Option<String> {
+    std::process::Command::new("git")
         .args(["rev-parse", "--short", "HEAD"])
         .output()
         .ok()
@@ -15,12 +27,6 @@ fn main() {
                 None
             }
         })
-        .unwrap_or_else(|| "unknown".to_string());
-
-    println!("cargo:rustc-env=DICTAFLOW_GIT_HASH={git_hash}");
-    rerun_on_new_commit();
-
-    link_clang_runtime_on_macos();
 }
 
 /// tauri-build emits `rerun-if-changed`, which disables Cargo's default

@@ -53,6 +53,7 @@ fn words(text: &str) -> Vec<Word> {
 }
 
 /// Where `part` is in `all`, looking from the end, where text is usually pasted.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn position_of(part: &[Word], all: &[Word]) -> Option<Range<usize>> {
     if part.is_empty() || part.len() > all.len() {
         return None;

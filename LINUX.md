@@ -6,6 +6,10 @@ DictaFlow can run on Linux, but there are three practical differences from macOS
 2. Synthetic paste needs a Wayland-aware tool on compositors such as niri.
 3. GPU acceleration uses the Linux `whisper-rs` backend selected at build time.
 
+The easiest way to get it is the [AppImage](https://storage.bml.gg/dictaflow-releases/DictaFlow.AppImage),
+which also updates itself. Make it executable and run it; it needs FUSE 2 (`libfuse2t64` on
+Ubuntu 24.04).
+
 This file documents the known-good setup used on Arch/CachyOS with niri, an NVIDIA
 GPU, and optional Groq cloud transcription.
 

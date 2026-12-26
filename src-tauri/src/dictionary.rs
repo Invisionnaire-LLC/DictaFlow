@@ -208,6 +208,8 @@ impl DictionaryFile {
     }
 
     /// Take back one fix.
+    // Learned words can be undone from the pill only on macOS.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     fn unlearn(&mut self, heard: &str, word: &str) {
         if let Some(i) = self.learned.iter().position(|l| l.is(heard, word)) {
             self.learned[i].times -= 1;
@@ -312,6 +314,7 @@ pub fn learn(heard: &str, word: &str, common: bool) -> Result<bool> {
     change_learned(|dict| dict.learn(heard, word, common))
 }
 
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn unlearn(heard: &str, word: &str) -> Result<()> {
     change_learned(|dict| dict.unlearn(heard, word))
 }

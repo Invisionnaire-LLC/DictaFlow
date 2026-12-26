@@ -956,7 +956,7 @@
         setLoginMessage(
           updateChecksEl.checked
             ? "DictaFlow will look for updates."
-            : "Update checks are off. You can still check from the menu bar.",
+            : "Update checks are off. You can still check from the DictaFlow menu.",
           "ok"
         );
       } catch (err) {

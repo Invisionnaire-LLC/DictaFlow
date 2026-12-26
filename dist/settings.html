@@ -500,7 +500,7 @@
       <button id="nav-startup" class="nav-btn" type="button" data-panel="startup">
         <span class="nav-icon" aria-hidden="true">⚙</span> Startup
       </button>
-      <button id="nav-permissions" class="nav-btn" type="button" data-panel="permissions">
+      <button id="nav-permissions" class="nav-btn" type="button" data-panel="permissions" data-elsewhere="">
         <span class="nav-icon" aria-hidden="true">◉</span> Permissions
       </button>
     </aside>
@@ -527,7 +527,7 @@
           </div>
           <div id="hkMsg" class="msg"></div>
           <p class="hint">
-            macOS does not expose the Fn key to global shortcuts. If your combo is rejected, try F13 or Ctrl + Space. Side mouse buttons work well with tap-to-toggle.
+            The Fn key can't be used in global shortcuts. If your combo is rejected, try F13 or Ctrl + Space. Side mouse buttons work well with tap-to-toggle.
           </p>
         </div>
 
@@ -605,7 +605,7 @@
           </div>
 
           <p class="hint">
-            Local keeps your voice on this Mac and needs no internet. Cloud backends send audio to a third party — faster and they free up ~1.5&nbsp;GB of RAM, but require an API key and internet.
+            Local keeps your voice on this computer and needs no internet. Cloud backends send audio to a third party — faster and they free up ~1.5&nbsp;GB of RAM, but require an API key and internet.
           </p>
 
           <div id="asrMsg" class="msg"></div>
@@ -670,7 +670,7 @@
             <select id="hudStyle" class="control">
               <option value="classic">Classic: bottom pill + waveform</option>
               <option value="notch">Notch: top bar</option>
-              <option value="cursor">Cursor: follows mouse + waveform</option>
+              <option value="cursor" data-elsewhere="">Cursor: follows mouse + waveform</option>
             </select>
           </div>
 
@@ -693,7 +693,7 @@
           <div class="btn-row">
             <button id="resetHudPosition" type="button">Reset pill position</button>
           </div>
-          <p class="hint">Use reset for Classic or Notch if the pill disappears off-screen. Cursor style tracks your mouse while dictating.</p>
+          <p class="hint">Use reset for Classic or Notch if the pill disappears off-screen.<span data-elsewhere=""> Cursor style tracks your mouse while dictating.</span></p>
           <div id="cursorHudStatus" class="hint" hidden></div>
           <div id="hudStyleMsg" class="msg"></div>
         </div>
@@ -725,7 +725,7 @@
             <input id="learnWords" type="checkbox" aria-labelledby="learnWordsLabel" />
             <div class="toggle-copy">
               <strong id="learnWordsLabel">Learn when I fix a word</strong>
-              <span>Fix a misheard name or term where you dictated it, or in History. DictaFlow checks that text box for up to a minute and remembers only the word.</span>
+              <span data-elsewhere="Fix a misheard name or term in History. DictaFlow remembers only the word.">Fix a misheard name or term where you dictated it, or in History. DictaFlow checks that text box for up to a minute and remembers only the word.</span>
             </div>
           </div>
           <div id="learnedList" class="dict-list"></div>
@@ -776,7 +776,7 @@
             <input id="launchAtLogin" type="checkbox" aria-labelledby="launchAtLoginLabel" />
             <div class="toggle-copy">
               <strong id="launchAtLoginLabel">Open DictaFlow at login</strong>
-              <span>Keep the menu bar agent ready without launching the app manually.</span>
+              <span data-elsewhere="DictaFlow is ready in the tray without starting it yourself.">Keep the menu bar agent ready without launching the app manually.</span>
             </div>
           </div>
           <p id="masLoginNote" class="hint" hidden>

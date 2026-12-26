@@ -1,12 +1,12 @@
 # DictaFlow Privacy Policy
 
-**Last updated:** December 24, 2026
+**Last updated:** December 26, 2026
 
-Invisionnaire ("we", "us") built DictaFlow as a local-first dictation app for macOS. This policy explains what data the app handles and how.
+Invisionnaire ("we", "us") built DictaFlow as a local-first dictation app for macOS, Windows and Linux. This policy explains what data the app handles and how.
 
 ## Summary
 
-- **Local transcription (default):** Your voice is processed on your Mac. Audio is not sent to our servers.
+- **Local transcription (default):** Your voice is processed on your computer. Audio is not sent to our servers.
 - **Optional cloud transcription:** If you enable Groq or OpenAI in Settings, audio is sent to that provider using your API key. We do not receive that audio.
 - **Update checks:** The app asks our server whether there is a new version. You can turn this off.
 - **No account required:** DictaFlow does not require login to Invisionnaire or any third-party service for local use.
@@ -22,7 +22,7 @@ DictaFlow may store the following in `~/Library/Application Support/DictaFlow/`:
 | Vocabulary | Words and corrections you add, and words learned from your fixes |
 | Dictation history | Past transcriptions (local search), up to the last 500 |
 | Recordings | Audio of dictations that failed to transcribe, kept so you can retry them, or of every dictation if you turn that on in Settings (`recordings/`). Deleted with the history entry |
-| Cloud API key | Stored in macOS Keychain when you use Groq/OpenAI |
+| Cloud API key | Stored when you use Groq/OpenAI: in the Keychain on macOS, in the app's settings file on Windows and Linux |
 
 We do not sync this data to Invisionnaire servers.
 
@@ -39,14 +39,14 @@ These permissions are used only for dictation functionality.
 
 On a Mac, after pasting a dictation, DictaFlow reads that text box for up to a minute, to see whether you correct a misheard name or term. It stops sooner if you send the text, switch apps or start another dictation. Password fields and terminals are never read this way.
 
-It compares the text on your Mac and saves only the word: what was heard, and how you spelled it. It never saves or logs the text around it. You can see and remove learned words, or turn this off, in Settings under Vocabulary.
+It compares the text on your computer and saves only the word: what was heard, and how you spelled it. It never saves or logs the text around it. You can see and remove learned words, or turn this off, in Settings under Vocabulary.
 
 ## Optional cloud backends
 
 When you choose Groq or OpenAI transcription:
 
 - Audio is encoded and sent directly to that provider's API, along with your vocabulary and learned words as spelling hints.
-- Your API key is stored locally (Keychain on macOS).
+- Your API key is stored locally (Keychain on macOS, the settings file on Windows and Linux).
 - Provider privacy policies apply: [Groq](https://groq.com/privacy-policy/), [OpenAI](https://openai.com/policies/privacy-policy/).
 
 ## Optional Ollama cleanup
@@ -55,7 +55,7 @@ If Ollama is installed and configured, dictated text may be sent to your local O
 
 ## Checking for updates
 
-On a Mac, DictaFlow asks our server (`storage.bml.gg`) whether there is a new version, shortly after it starts and every four hours. The request contains no dictations, no settings and nothing that identifies you or your Mac. As with any website, the server, and Cloudflare in front of it, can see your IP address.
+DictaFlow asks our server (`storage.bml.gg`) whether there is a new version, shortly after it starts and every four hours. The request contains no dictations, no settings and nothing that identifies you or your computer. As with any website, the server, and Cloudflare in front of it, can see your IP address.
 
 An update is downloaded only when you choose to install it. You can turn the automatic check off in Settings; DictaFlow then only looks when you choose "Check for Updates".
 

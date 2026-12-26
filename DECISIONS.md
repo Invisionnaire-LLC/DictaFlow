@@ -17,8 +17,16 @@ storage server and offer what they find there. *By: Adrian.*
 until the user clicks. The offer waits for a dictation to finish and never takes focus, because the
 next dictation would otherwise be pasted into the wrong window. *By: default.*
 
-**Updates are for Macs only for now.** Windows and Linux builds don't check, because nobody has tested
-them yet, and the Windows build needs a Windows machine. *By: default.*
+**Every release is for Mac, Windows and Linux**, built from the same commit, and nothing is published
+unless all three build and start. Each updates itself. On Linux that is only the AppImage, the one
+Linux file we publish. *By: Adrian, 2026-12-26.*
+
+**Windows uses Vulkan instead of CUDA.** It runs on NVIDIA, AMD and Intel cards instead of only NVIDIA,
+needs no extra NVIDIA files, and can be built on our Linux machine. The installer brings its own Vulkan
+loader, so the app also starts on a PC without a graphics driver. *By: default, 2026-12-26.*
+
+**The Windows and Linux compilers live in one folder on the build machine**, a small Ubuntu of their
+own, so they never touch what other apps build with there. *By: default, 2026-12-26.*
 
 **Every update is signed with DictaFlow's own key**, kept outside the repository. An app refuses any
 file that key didn't sign. If the key is lost, installed apps can't be updated any more and people have

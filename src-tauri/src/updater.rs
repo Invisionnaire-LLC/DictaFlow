@@ -1,24 +1,35 @@
-//! App updates (macOS). DictaFlow looks for a newer version shortly after it starts and
+//! App updates. DictaFlow looks for a newer version shortly after it starts and
 //! every few hours. It never downloads or installs one without being asked, and the offer
 //! never takes focus, because the user may be dictating into another app.
 
-use std::path::{Path, PathBuf};
+#[cfg(target_os = "macos")]
+use std::path::Path;
+#[cfg(unix)]
+use std::path::PathBuf;
+#[cfg(unix)]
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
 
-use anyhow::{anyhow, Context, Result};
+#[cfg(unix)]
+use anyhow::anyhow;
+use anyhow::{Context, Result};
 use parking_lot::Mutex;
 use serde::Serialize;
 use tauri::{async_runtime, AppHandle, Emitter, Manager};
 use tauri_plugin_updater::{Error as UpdateError, Update, UpdaterExt};
 
 use crate::state::AppState;
-use crate::{current_state, login_item, refresh_tray_menu, settings, show_update};
+use crate::{current_state, refresh_tray_menu, settings, show_update};
 
 const FIRST_CHECK: Duration = Duration::from_secs(15);
 const CHECK_EVERY: Duration = Duration::from_secs(4 * 60 * 60);
+const INSTALL_FAILED: &str = if cfg!(target_os = "macos") {
+    "The update could not be installed. DictaFlow must be in your Applications folder"
+} else {
+    "The update could not be installed"
+};
 /// Give up when the server sends nothing for this long.
 const STALL_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -73,16 +84,35 @@ impl Drop for Working {
     }
 }
 
+#[cfg(target_os = "macos")]
 fn bundle_of(exe: &Path) -> Option<PathBuf> {
     let bundle = exe.ancestors().nth(3)?;
     (bundle.extension()? == "app").then(|| bundle.to_path_buf())
 }
 
+/// What an update replaces and then opens. None under `cargo run`.
+#[cfg(target_os = "macos")]
+fn installed_app() -> Option<PathBuf> {
+    bundle_of(&std::env::current_exe().ok()?)
+}
+
+/// Only the AppImage can replace itself. It sets this variable.
+#[cfg(target_os = "linux")]
+fn installed_app() -> Option<PathBuf> {
+    std::env::var_os("APPIMAGE").map(PathBuf::from)
+}
+
 /// Not under `cargo run`, which has no app to replace, nor in the App Store build, which
 /// Apple updates.
+#[cfg(unix)]
 pub fn supported() -> bool {
-    let exe = std::env::current_exe().unwrap_or_default();
-    bundle_of(&exe).is_some() && login_item::launch_at_login_supported()
+    installed_app().is_some() && crate::login_item::launch_at_login_supported()
+}
+
+/// Only where the installer put it, next to its uninstaller.
+#[cfg(windows)]
+pub fn supported() -> bool {
+    std::env::current_exe().is_ok_and(|exe| exe.with_file_name("uninstall.exe").exists())
 }
 
 pub fn status() -> Status {
@@ -270,9 +300,8 @@ fn install_and_restart(app: &AppHandle, update: &Update) -> Result<()> {
 
     wait_until_idle(app);
     set_status(app, Status::Installing { version });
-    update.install(package).context(
-        "The update could not be installed. DictaFlow must be in your Applications folder",
-    )?;
+    // On Windows this starts the installer and quits; the installer opens the new version.
+    update.install(package).context(INSTALL_FAILED)?;
     tracing::info!("updated to {}; restarting", update.version);
     wait_until_idle(app);
     restart(app)
@@ -294,20 +323,33 @@ fn wait_until_idle(app: &AppHandle) {
 
 /// Open the new version once this one has quit, because only one copy may run. Tauri's
 /// own restart starts it too early for that, and is skipped by `exit_without_cxx_cleanup`.
+#[cfg(unix)]
 fn restart(app: &AppHandle) -> Result<()> {
-    let bundle = bundle_of(&std::env::current_exe()?).ok_or_else(|| anyhow!("no app bundle"))?;
+    let installed = installed_app().ok_or_else(|| anyhow!("no installed app"))?;
     const WAIT_THEN_OPEN: &str = r#"
         for _ in $(seq 100); do kill -0 "$1" 2>/dev/null || break; sleep 0.1; done
-        exec /usr/bin/open "$2""#;
-    Command::new("/bin/sh")
+        shift; exec "$@""#;
+    let mut command = Command::new("/bin/sh");
+    command
         .args(["-c", WAIT_THEN_OPEN, "sh"])
-        .arg(std::process::id().to_string())
-        .arg(bundle)
+        .arg(std::process::id().to_string());
+    if cfg!(target_os = "macos") {
+        command.arg("/usr/bin/open");
+    }
+    command
+        .arg(installed)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
         .context("The update is installed. Quit and reopen DictaFlow to use it")?;
+    app.exit(0);
+    Ok(())
+}
+
+/// Not reached: the installer has already closed this copy.
+#[cfg(windows)]
+fn restart(app: &AppHandle) -> Result<()> {
     app.exit(0);
     Ok(())
 }
@@ -372,6 +414,7 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn finds_the_app_only_when_bundled() {
         assert_eq!(
