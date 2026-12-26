@@ -47,7 +47,7 @@ We do not sync this data to Invisionnaire servers.
 DictaFlow requests:
 
 - **Microphone** — to record speech while you dictate: for as long as you hold the hotkey or, after a quick tap, until you tap it again. A recording ends by itself after 60 seconds.
-- **Accessibility** (macOS) — to paste transcribed text at your cursor, to check that it arrived, and to learn the words you fix afterwards (see below).
+- **Accessibility** (macOS; called **Device Control and Data Access** in macOS 27.0 to 27.2 and **System & App Protection Override** from 27.3) — to paste transcribed text at your cursor, to check that it arrived, and to learn the words you fix afterwards (see below).
 
 These permissions are used only for dictation functionality.
 

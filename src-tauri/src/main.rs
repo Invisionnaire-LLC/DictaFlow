@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 #![allow(unexpected_cfgs)]
 
+mod accessibility;
 mod asr;
 mod audio;
 mod cleanup;
@@ -438,11 +439,10 @@ fn main() {
             get_hud_always_on_top,
             set_hud_always_on_top,
             reset_hud_position,
-            check_accessibility,
-            prompt_accessibility,
-            open_accessibility_settings,
+            accessibility::check_accessibility,
+            accessibility::prompt_accessibility,
+            accessibility::open_accessibility_settings,
             open_microphone_settings,
-            launch_at_login_supported,
             get_whisper_model_status,
             retry_model_download,
             get_build_info,
@@ -814,51 +814,8 @@ fn build_hud(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
-#[cfg(target_os = "macos")]
-#[link(name = "ApplicationServices", kind = "framework")]
-extern "C" {
-    fn AXIsProcessTrusted() -> bool;
-    fn AXIsProcessTrustedWithOptions(options: *const std::ffi::c_void) -> bool;
-}
-
-#[tauri::command]
-fn check_accessibility() -> bool {
-    is_accessibility_trusted()
-}
-
-/// Plain helper (no Tauri command macro) so other modules can call it without
-/// pulling the generated command macros into their namespace.
-pub(crate) fn is_accessibility_trusted() -> bool {
-    #[cfg(target_os = "macos")]
-    unsafe {
-        AXIsProcessTrusted()
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        true
-    }
-}
-
-#[tauri::command]
-fn prompt_accessibility() -> bool {
-    #[cfg(target_os = "macos")]
-    {
-        use core_foundation::{
-            base::TCFType, boolean::CFBoolean, dictionary::CFDictionary, string::CFString,
-        };
-        let key = CFString::from_static_string("AXTrustedCheckOptionPrompt");
-        let value = CFBoolean::true_value();
-        let dict = CFDictionary::from_CFType_pairs(&[(key, value)]);
-        unsafe { AXIsProcessTrustedWithOptions(dict.as_concrete_TypeRef() as *const _) }
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        true
-    }
-}
-
 /// Open a pane of System Settings → Privacy & Security (e.g. `Privacy_Microphone`).
-fn open_privacy_pane(pane: &str) {
+pub(crate) fn open_privacy_pane(pane: &str) {
     #[cfg(target_os = "macos")]
     {
         let _ = std::process::Command::new("open")
@@ -872,18 +829,8 @@ fn open_privacy_pane(pane: &str) {
 }
 
 #[tauri::command]
-fn open_accessibility_settings() {
-    open_privacy_pane("Privacy_Accessibility");
-}
-
-#[tauri::command]
 fn open_microphone_settings() {
     open_privacy_pane("Privacy_Microphone");
-}
-
-#[tauri::command]
-fn launch_at_login_supported() -> bool {
-    login_item::launch_at_login_supported()
 }
 
 #[tauri::command]
@@ -1626,14 +1573,12 @@ fn show_about(app: AppHandle) -> tauri::Result<()> {
 }
 
 fn show_settings(app: AppHandle) -> tauri::Result<()> {
-    open_auxiliary_window(
-        &app,
-        "settings",
-        "settings.html",
-        "DictaFlow Settings",
-        820.0,
-        640.0,
-    )
+    show_settings_page(&app, "settings.html")
+}
+
+/// `page` can end in the panel to open, such as `#permissions`. It only counts for a new window.
+pub(crate) fn show_settings_page(app: &AppHandle, page: &str) -> tauri::Result<()> {
+    open_auxiliary_window(app, "settings", page, "DictaFlow Settings", 820.0, 640.0)
 }
 
 fn show_history(app: AppHandle) -> tauri::Result<()> {

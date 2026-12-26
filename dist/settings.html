@@ -782,9 +782,6 @@
               <span data-elsewhere="DictaFlow is ready in the tray without starting it yourself.">Keep the menu bar agent ready without launching the app manually.</span>
             </div>
           </div>
-          <p id="masLoginNote" class="hint" hidden>
-            Launch at login is not available in the Mac App Store build because of App Sandbox restrictions.
-          </p>
           <div id="updateChecksRow" class="toggle-row" hidden>
             <input id="updateChecks" type="checkbox" aria-labelledby="updateChecksLabel" />
             <div class="toggle-copy">
@@ -800,25 +797,35 @@
       <section id="panel-permissions" class="panel" aria-labelledby="nav-permissions">
         <header class="panel-head">
           <h2>Permissions</h2>
-          <p>DictaFlow needs Microphone and Accessibility for dictation.</p>
+          <p>DictaFlow needs the microphone to hear you, and your permission to paste into other apps.</p>
         </header>
 
         <div class="card">
           <div class="card-title">macOS access</div>
           <div class="field">
-            <span class="field-label">Accessibility</span>
+            <span id="axName" class="field-label">Accessibility</span>
             <div id="axStatus" class="badge pending">Checking…</div>
           </div>
           <div class="btn-row">
-            <button id="axRequest" class="primary" type="button">Request Accessibility</button>
+            <button id="axRequest" class="primary" type="button">Request access</button>
             <button id="axRecheck" type="button">Re-check</button>
-            <button id="axOpen" type="button">Accessibility Settings</button>
+            <button id="axOpen" type="button">Open System Settings</button>
             <button id="micOpen" type="button">Microphone Settings</button>
           </div>
+          <p id="axSteps" class="hint">
+            Click <b>Request access</b>, then turn on <b>DictaFlow</b> in System Settings.
+          </p>
+          <div id="axAddSteps" class="hint" hidden>
+            <ol>
+              <li>Click <b>Open System Settings</b>.</li>
+              <li>If <b>DictaFlow</b> isn't in the list, click <b>+</b> and pick it from Applications.</li>
+              <li>Choose <b>Override System Protections</b>. With <b>Choose Apps</b>, DictaFlow only
+                pastes into the apps you pick.</li>
+            </ol>
+          </div>
           <p class="hint">
-            First time: click <b>Request Accessibility</b>, then toggle <b>DictaFlow</b> on in
-            System Settings (needed to paste at your cursor). Microphone is prompted when you
-            first dictate.
+            Without it, your text is copied and you paste it yourself. macOS asks for the
+            microphone the first time you dictate.
           </p>
         </div>
       </section>

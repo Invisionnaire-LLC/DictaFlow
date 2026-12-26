@@ -136,7 +136,12 @@ pub fn target_in_front() -> Target {
 
 #[cfg(target_os = "macos")]
 pub fn is_terminal(pid: i32) -> bool {
-    macos::target_bundle_id(Some(pid)).is_some_and(|id| macos::is_terminal_bundle_id(&id))
+    bundle_id(Some(pid)).is_some_and(|id| macos::is_terminal_bundle_id(&id))
+}
+
+#[cfg(target_os = "macos")]
+pub fn bundle_id(target: Target) -> Option<String> {
+    macos::target_bundle_id(target)
 }
 
 /// Bring an app back to the front.

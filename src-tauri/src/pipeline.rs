@@ -14,8 +14,8 @@ use crate::audio::{self, PcmBuffer, Recording, MAX_DURATION_SECS, MIN_DURATION_S
 use crate::paste::PasteOutcome;
 use crate::state::AppState;
 use crate::{
-    asr, compact_hud, emit_cleanup_status, emit_hud, expand_hud, history, hud_notice,
-    live_transcript_enabled, paste, set_state, settings, AppContext,
+    accessibility, asr, compact_hud, emit_cleanup_status, emit_hud, expand_hud, history,
+    hud_notice, live_transcript_enabled, paste, set_state, settings, AppContext,
 };
 
 const PARTIAL_MIN_SECS: f32 = 0.45;
@@ -193,18 +193,17 @@ fn finish_recording(app: AppHandle) {
         // Before the paste, so the text is in History even if pasting fails.
         save_dictation(recording.pcm, text.clone(), cleaned.clone());
 
-        if !crate::is_accessibility_trusted() {
-            tracing::error!(
-                "accessibility permission missing; text copied to clipboard, paste skipped"
-            );
+        let target = ctx.paste_target.lock().take();
+        if !accessibility::can_paste_into(target) {
+            tracing::error!("no permission to paste into this app; text copied instead");
             let _ = paste::copy_dictation(&app_clone, &cleaned);
             hud_notice(&app_clone, COPIED_NOTICE);
+            accessibility::explain_once(&app_clone);
             set_state(&app_clone, AppState::Error);
             reset_to_idle_soon(app_clone.clone());
             return;
         }
 
-        let target = ctx.paste_target.lock().take();
         let outcome = match paste::paste(&app_clone, &cleaned, target) {
             Ok(outcome) => outcome,
             Err(e) => {

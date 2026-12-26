@@ -147,6 +147,14 @@ still counts. On Wayland desktops that don't tell which window is in front, Ente
 Otherwise the transcript stays there to paste by hand. Anything copied during the paste is kept.
 Over 256 MB or 2 seconds, only the text is saved. *By: default.*
 
+**With permission for only some apps, DictaFlow pastes into those and copies elsewhere.** macOS 27.3 lets
+the user choose apps, and drops ⌘V in all others without an error, so the app being dictated into is
+checked each time. *By: default.*
+
+**The first dictation that may not be pasted opens Settings → Permissions**, once per start. Otherwise a
+new user only sees "Copied" and doesn't learn that macOS needs a permission. *By: Adrian, as part of the
+macOS 27.3 fix; how it works by default, 2026-12-26.*
+
 **Dictations on the clipboard are marked as private and stay on this computer.** Clipboard managers and
 the user's other devices skip them, so they can't be pasted on an iPhone. Text copied with a button in
 History is an ordinary copy. *By: Adrian, as part of the security check.*
@@ -181,6 +189,9 @@ the app being dictated into. *By: default.*
 **The installer leaves only one DictaFlow on the Mac.** It deletes its build copy, and keeps the
 previous version as a single zip in `src-tauri/target`, because macOS lists any second `.app`.
 *By: Adrian.*
+
+**There is no Mac App Store version.** The store's sandbox doesn't let an app paste into others, and the
+best-known dictation apps offer their Mac versions as downloads too. *By: Adrian, 2026-12-26.*
 
 **Signing keys are imported for named tools only**, never with `-A`, which lets every app use them.
 *By: default.*

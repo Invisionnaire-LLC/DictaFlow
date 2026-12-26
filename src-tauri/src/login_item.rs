@@ -1,30 +1,13 @@
 //! Open DictaFlow at login: a LaunchAgent on macOS, an autostart entry on Linux and a
 //! `Run` value in the registry on Windows.
 
-use anyhow::{anyhow, Result};
-
-/// Mac App Store builds are sandboxed and cannot install LaunchAgents.
-pub fn launch_at_login_supported() -> bool {
-    #[cfg(target_os = "macos")]
-    {
-        !entry::is_mac_app_store_build()
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        true
-    }
-}
+use anyhow::Result;
 
 pub fn is_enabled() -> bool {
-    launch_at_login_supported() && entry::is_current()
+    entry::is_current()
 }
 
 pub fn set_enabled(enabled: bool) -> Result<()> {
-    if enabled && !launch_at_login_supported() {
-        return Err(anyhow!(
-            "Launch at login is not available in the Mac App Store build (App Sandbox)."
-        ));
-    }
     if enabled {
         entry::write()
     } else {
@@ -34,14 +17,6 @@ pub fn set_enabled(enabled: bool) -> Result<()> {
 
 /// Align the login entry with persisted settings and the current app location.
 pub fn reconcile(settings_enabled: bool) -> Result<()> {
-    if !launch_at_login_supported() {
-        if settings_enabled {
-            tracing::info!("launch at login: disabled in Mac App Store build; clearing setting");
-            let _ = entry::remove();
-            let _ = crate::settings::Settings::update(|saved| saved.launch_at_login = false);
-        }
-        return Ok(());
-    }
     match (settings_enabled, entry::is_current()) {
         (true, false) => {
             tracing::info!("launch at login: repairing the login entry");
@@ -66,8 +41,6 @@ mod entry {
     use super::autostart as format;
     #[cfg(target_os = "macos")]
     use super::launch_agent as format;
-    #[cfg(target_os = "macos")]
-    pub use super::launch_agent::is_mac_app_store_build;
 
     fn path() -> Result<PathBuf> {
         format::path().ok_or_else(|| anyhow!("no folder for login entries"))
@@ -102,11 +75,6 @@ mod launch_agent {
     use std::path::{Path, PathBuf};
 
     const LABEL: &str = "com.invisionnaire.dictaflow.login";
-
-    pub fn is_mac_app_store_build() -> bool {
-        app_bundle_path(&std::env::current_exe().unwrap_or_default())
-            .is_some_and(|app| app.join("Contents/embedded.provisionprofile").exists())
-    }
 
     pub fn path() -> Option<PathBuf> {
         dirs::home_dir().map(|home| {
@@ -287,16 +255,5 @@ mod entry {
         }
         let reason = String::from_utf8_lossy(&output.stderr).trim().to_string();
         Err(anyhow!("the registry could not be changed: {reason}"))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn launch_at_login_supported_in_dev_build() {
-        // Dev/direct-install builds do not embed an App Store provisioning profile.
-        assert!(launch_at_login_supported());
     }
 }

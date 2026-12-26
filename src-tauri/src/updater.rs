@@ -102,11 +102,10 @@ fn installed_app() -> Option<PathBuf> {
     std::env::var_os("APPIMAGE").map(PathBuf::from)
 }
 
-/// Not under `cargo run`, which has no app to replace, nor in the App Store build, which
-/// Apple updates.
+/// Not under `cargo run`, which has no app to replace.
 #[cfg(unix)]
 pub fn supported() -> bool {
-    installed_app().is_some() && crate::login_item::launch_at_login_supported()
+    installed_app().is_some()
 }
 
 /// Only where the installer put it, next to its uninstaller.

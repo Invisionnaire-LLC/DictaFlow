@@ -188,7 +188,11 @@ Permissions**:
 | Permission | Why |
 |------------|-----|
 | **Microphone** | To hear you. |
-| **Accessibility** | To paste at your cursor. Without it, the text is copied instead and the HUD says so. |
+| **System & App Protection Override** | To paste at your cursor. Without it, the text is copied instead and the HUD says so. |
+
+Before macOS 27.3 the second one is called **Device Control and Data Access**, and before macOS 27
+**Accessibility**. From 27.3 you add DictaFlow with **+** and choose **Override System
+Protections**. With **Choose Apps**, it only pastes into the apps you pick.
 
 **3. (Optional) Turn on the LLM cleanup:**
 
@@ -267,17 +271,16 @@ In `src-tauri`:
 Release scripts read their Apple credentials from `scripts/apple-release.env`,
 which is gitignored: copy
 [`scripts/apple-release.env.example`](scripts/apple-release.env.example) and
-fill it in. Mac App Store builds use `setup-appstore-signing.sh` and
-`release-macos-appstore.sh`.
+fill it in.
 
 ```
 src-tauri/src/   main.rs (tray, HUD, Settings commands), pipeline.rs (hotkey →
                  record → transcribe → clean → paste), audio.rs, asr.rs (Whisper),
                  cloud_asr.rs (Groq/OpenAI), cleanup/ (rules, Ollama, LM Studio),
-                 paste.rs, dictionary.rs, history.rs, settings.rs, secrets.rs,
+                 paste.rs, accessibility.rs, dictionary.rs, history.rs, settings.rs, secrets.rs,
                  updater.rs
 dist/            the HUD, Settings, History, Update and About windows; common.js
-scripts/         signing, notarization, release and App Store tooling
+scripts/         signing, notarization and release tooling
 docs/            privacy policy, Windows build notes
 ```
 

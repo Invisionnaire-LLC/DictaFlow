@@ -19,6 +19,11 @@
       });
     });
 
+    function showPanel(id) {
+      document.getElementById(`nav-${id}`)?.click();
+    }
+    if (location.hash) showPanel(location.hash.slice(1));
+
     const currentEl = document.getElementById("current");
     const captureEl = document.getElementById("capture");
     const hkMsgEl = document.getElementById("hkMsg");
@@ -267,16 +272,6 @@
 
     async function loadLaunchAtLogin() {
       try {
-        const supported = await invoke("launch_at_login_supported");
-        const launchRow = document.getElementById("launchAtLoginRow");
-        const masNote = document.getElementById("masLoginNote");
-        if (!supported) {
-          launchRow.hidden = true;
-          masNote.hidden = false;
-          return;
-        }
-        launchRow.hidden = false;
-        masNote.hidden = true;
         launchAtLoginEl.checked = await invoke("get_launch_at_login");
       } catch (err) {
         setLoginMessage(String(err), "err");
@@ -622,19 +617,25 @@
     });
 
     const axStatusEl = document.getElementById("axStatus");
+    const axNameEl = document.getElementById("axName");
+    const axRequestEl = document.getElementById("axRequest");
+    const axOpenEl = document.getElementById("axOpen");
 
     async function refreshAx() {
-      axStatusEl.textContent = "Checking…";
-      axStatusEl.className = "badge pending";
       try {
-        const granted = await invoke("check_accessibility");
-        if (granted) {
-          axStatusEl.textContent = "Granted";
-          axStatusEl.className = "badge ok";
-        } else {
-          axStatusEl.textContent = "Not granted";
-          axStatusEl.className = "badge err";
-        }
+        const { access, name, add_by_hand } = await invoke("check_accessibility");
+        const [text, kind] = {
+          all: ["Granted", "ok"],
+          chosen: ["Only the apps you chose", "pending"],
+          missing: ["Not granted", "err"],
+        }[access];
+        axStatusEl.textContent = text;
+        axStatusEl.className = `badge ${kind}`;
+        axNameEl.textContent = name;
+        axRequestEl.textContent = add_by_hand ? "Open System Settings" : "Request access";
+        axOpenEl.hidden = add_by_hand;
+        document.getElementById("axSteps").hidden = add_by_hand;
+        document.getElementById("axAddSteps").hidden = !add_by_hand;
       } catch (e) {
         axStatusEl.textContent = "Error checking";
         axStatusEl.className = "badge err";
@@ -642,8 +643,10 @@
     }
 
     refreshAx();
+    // Back from System Settings.
+    window.addEventListener("focus", refreshAx);
 
-    document.getElementById("axRequest").addEventListener("click", async () => {
+    axRequestEl.addEventListener("click", async () => {
       try {
         await invoke("prompt_accessibility");
         setTimeout(refreshAx, 500);
@@ -652,7 +655,7 @@
       }
     });
     document.getElementById("axRecheck").addEventListener("click", refreshAx);
-    document.getElementById("axOpen").addEventListener("click", () => {
+    axOpenEl.addEventListener("click", () => {
       invoke("open_accessibility_settings").catch(() => {});
     });
     document.getElementById("micOpen").addEventListener("click", () => {
@@ -713,6 +716,7 @@
       }));
       track(tauri.event.listen("cleanup_status", (e) => showCleanupStatus(e.payload)));
       track(tauri.event.listen("learned_changed", loadLearned));
+      track(tauri.event.listen("show_panel", (e) => showPanel(e.payload)));
       window.addEventListener("beforeunload", () => {
         for (const un of unlistens) {
           try { un(); } catch (_) {}

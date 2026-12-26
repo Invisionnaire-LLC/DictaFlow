@@ -29,7 +29,10 @@ Es un **menu-bar agent**: `LSUIElement = true`, no aparece en el Dock. La versi�
 ### Permisos macOS que necesita
 - **Micrófono** (`NSMicrophoneUsageDescription`) — para grabar.
 - **Accessibility** (`kTCCServiceAccessibility`) — para pegar (AXUIElement + `Cmd+V` vía `CGEvent`).
-  Si Accessibility no valida, **el paste falla en silencio** (no hay error visible).
+  En macOS 27.0–27.2 se llama "Device Control and Data Access" y desde 27.3 "System & App Protection
+  Override": ahí el usuario añade la app con "+" y puede permitir solo algunas apps, y entonces
+  `AXIsProcessTrusted()` dice que sí aunque ⌘V no llegue a las demás. Usa siempre `accessibility.rs`.
+  Sin permiso, el texto se copia, la pastilla lo dice y Settings → Permissions se abre una vez.
   La hotkey usa el plugin de global shortcut (Carbon), que da press/release **sin** Input
   Monitoring, y el paste postea CGEvents (requiere Accessibility, no Input Monitoring). Por eso
   Input Monitoring **no** es necesario y se quitó de la UI de permisos.
@@ -58,6 +61,7 @@ src-tauri/
     main_thread.rs       Helpers de ops de ventana en el main thread
     hud_cursor.rs        HUD que sigue el cursor (multi‑monitor)
     secrets.rs           API keys en el Keychain (Security framework) + migración
+    accessibility.rs     El permiso de macOS para pegar: a todas las apps, a algunas o a ninguna
     dictionary.rs        Correcciones manuales y palabras aprendidas (separadas del vocabulario manual)
     learn.rs             Aprende palabras cuando el usuario las corrige: compara el texto y vigila el campo
     cleanup/
@@ -75,11 +79,10 @@ src-tauri/
     login_item.rs        LaunchAgent para "abrir al login" (macOS)
     state.rs             Estado compartido de la app
   tauri.conf.json            Config Tauri/bundle (Developer ID). identifier = com.invisionnaire.dictaflow
-  tauri.appstore.conf.json   Variante MAS (sandbox) — NO se usa para distribuir; ver SECURITY.md
   windows/hooks.nsh      El desinstalador de Windows borra los datos si el usuario marca la casilla
-  Entitlements.plist / Entitlements.appstore.plist
+  Entitlements.plist
   Info.plist
-scripts/                 Firma Developer ID + notarización + release App Store
+scripts/                 Firma Developer ID + notarización + release
   release.sh             Publica una versión, cada plataforma por su cuenta (`--test-build`: sin publicar)
   build-server-setup.sh  Prepara (una vez) los compiladores de Windows y Linux en la máquina de builds
   build-on-server.sh     Compila Windows o Linux allí; lo lanza release.sh
@@ -106,7 +109,7 @@ DECISIONS.md             Por qué la app funciona así; leer antes de cambiar un
   `retry_history_entry`, `copy_text`
 - Permisos: `check_accessibility`, `prompt_accessibility`, `open_accessibility_settings`,
   `open_microphone_settings`
-- Login/varios: `get_launch_at_login`, `set_launch_at_login`, `launch_at_login_supported`,
+- Login/varios: `get_launch_at_login`, `set_launch_at_login`,
   `close_settings`, `get_build_info`, `get_cursor_hud_status`
 - Actualizaciones (solo macOS): `get_update_status`, `check_for_updates`, `install_update`,
   `close_update`, `get_update_checks`, `set_update_checks`
@@ -248,12 +251,12 @@ LSREG="/System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/L
 osascript -e 'tell application "DictaFlow" to quit'; sleep 1
 open "/Applications/DictaFlow.app"
 
-# 4) El usuario (manual): Settings → Permissions → "Request Accessibility" →
+# 4) El usuario (manual): Settings → Permissions → "Request access" →
 #    System Settings → activar DictaFlow. macOS graba un csreq nuevo con el cdhash actual.
 #    Verificar con el paso 3 del diagnóstico que el cdhash guardado AHORA sí coincide.
 ```
 
-Señal de éxito: el botón **"Re-check"** en Settings pasa a **"Granted ✓"** y el paste pega.
+Señal de éxito: el estado en Settings pasa a **"Granted"** y el paste pega.
 
 ### Si reemplazas la app en /Applications tras un rebuild (flujo verificado)
 
@@ -289,7 +292,7 @@ tccutil reset Accessibility com.invisionnaire.dictaflow
 LSREG="/System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/LaunchServices.framework/Versions/A/Support/lsregister"
 "$LSREG" -u "$SRC"; "$LSREG" -f "$DST"
 
-# 6) Abrir y (manual) Settings → Request Accessibility → activar en System Settings
+# 6) Abrir y (manual) Settings → Request access → activar en System Settings
 open "$DST"
 ```
 
@@ -362,4 +365,4 @@ o ad-hoc y avisa que Accessibility puede resetearse en cada rebuild.
 ## 🔒 Seguridad
 Ver **[`SECURITY.md`](SECURITY.md)** (cómo reportar vulnerabilidades y el modelo de seguridad).
 Ojo con el App Sandbox: el core (pegar en otras apps vía Accessibility/CGEvent) choca con
-el sandbox del Mac App Store; la distribución directa usa **Developer ID + notarización**.
+el sandbox del Mac App Store, así que no hay versión para esa tienda; la distribución directa usa **Developer ID + notarización**.
