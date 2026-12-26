@@ -57,14 +57,20 @@ echo '{"hud_style":"classic","check_for_updates":false}' >"$DATA/settings.json"
 cat "$MODEL" >/dev/null # Wine reads it slowly from a cold disk
 wine "$INSTALLED/dictaflow.exe" >"$TEMP/output.log" 2>&1 &
 APP=$!
+# The web view starts a "renderer" once it shows a page. This is checked at the start because the
+# web view may stop later: Wine lacks a part of Windows it draws with (DirectComposition).
+page_open() { pgrep -f 'msedgewebview2\.exe.*--type=renderer' >/dev/null; }
+for _ in $(seq 60); do
+  page_open && break
+  sleep 0.5
+done
+page_open || fail "the app's windows did not open"
 for _ in $(seq "${WAIT:-480}"); do
   grep -q "whisper prewarm complete" "$LOG" 2>/dev/null && break
   kill -0 "$APP" 2>/dev/null || fail "the app stopped by itself"
   sleep 0.5
 done
 grep -q "whisper prewarm complete" "$LOG" || fail "the speech model did not load"
-# The web view starts a "renderer" once it shows a page.
-pgrep -f 'msedgewebview2\.exe.*--type=renderer' >/dev/null || fail "the app's windows did not open"
 [[ -z "${KEEP_LOG:-}" ]] || cat "$LOG"
 
 wine taskkill /F /IM dictaflow.exe >/dev/null 2>&1 || true
