@@ -2,17 +2,21 @@
 # Release a new version of DictaFlow for macOS, Windows and Linux:
 #
 #   ./scripts/release.sh 1.0.1 --notes "- What changed"
-#   ./scripts/release.sh 1.0.1 --from-tag      # finish one that is tagged but not fully uploaded
-#   ./scripts/release.sh --test-build          # build and test only; publishes nothing
+#   ./scripts/release.sh 1.0.1                       # again: only the platforms not out yet
+#   ./scripts/release.sh 1.0.1 --platforms windows   # only these (comma-separated)
+#   ./scripts/release.sh --test-build [--platforms windows]   # build and test; publishes nothing
 #
 # 1. Checks everything that could go wrong, and runs the tests.
 # 2. Commits and pushes the version.
 # 3. Builds all three at once and starts each to see that it works. The Mac app is built, signed
 #    and notarized here; the build machine makes the Windows and Linux ones (build-on-server.sh).
-#    If one fails, nothing is published.
-# 4. Tags the commit and pushes the tag.
-# 5. Uploads the files, and last of all latest.json, so no app hears about a version before
-#    its files are there. Installed apps offer it within four hours, or when they next start.
+# 4. Publishes each platform that passed. One that fails never holds back the others: fix it,
+#    commit, and run the same command, which does only what is missing.
+#
+# Publishing a platform uploads its files and, last of all, its update feed, so no app hears about
+# a version before its files are there. Installed apps offer it within four hours, or when they
+# next start. The first platform out tags the commit v<version>. One that needed a later commit
+# also gets v<version>-<platform>, so it is known what each was built from.
 #
 # Outside the repository, in ~/.config/dictaflow:
 #   updater.key     signs updates. Without it, installed apps refuse every new version.
@@ -44,11 +48,11 @@ progress() { $TEST_BUILD || python3 "$ROOT/scripts/release_progress.py" "$@" || 
 
 # --- Arguments ---
 
-VERSION="" NOTES="" FROM_TAG=false TEST_BUILD=false
+VERSION="" NOTES="" ONLY="" TEST_BUILD=false
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --notes) NOTES="${2:?--notes needs text}"; shift ;;
-    --from-tag) FROM_TAG=true ;;
+    --platforms) ONLY="${2:?--platforms needs names, like mac,windows}"; shift ;;
     --test-build) TEST_BUILD=true ;;
     -*) die "unknown option $1" ;;
     *) VERSION="$1" ;;
@@ -61,6 +65,19 @@ if $TEST_BUILD; then VERSION="$(current_version)"; fi
 [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "give a version, like 1.0.1"
 TAG="v$VERSION"
 cd "$ROOT"
+
+# The Mac and Linux builds finish first, so they are out while Windows is still being tested.
+PLATFORMS="mac linux windows"
+if [[ -n "$ONLY" ]]; then
+  for platform in ${ONLY//,/ }; do
+    [[ " $PLATFORMS " == *" $platform "* ]] || die "\"$platform\" is not mac, windows or linux"
+  done
+  WANTED=""
+  for platform in $PLATFORMS; do
+    [[ ",$ONLY," != *",$platform,"* ]] || WANTED="$WANTED $platform"
+  done
+  PLATFORMS="$WANTED"
+fi
 
 # --- Checks before anything is built ---
 
@@ -86,57 +103,92 @@ s3() {
 }
 bucket() { ( source "$S3_ENV" && echo "$DICTAFLOW_RELEASE_BUCKET" ); }
 build_host() { ssh -o BatchMode=yes -o ConnectTimeout=10 "$BUILD_HOST" "$@"; }
-published() { curl -fsS -o /dev/null -I "$PUBLIC_URL/$1" 2>/dev/null; }
+put() { s3 s3 cp --no-progress "$1" "s3://$(bucket)/$2" "${@:3}"; }
+tagged() { git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; }
 
-if ! $FROM_TAG; then
+# What a platform is called in the update feed.
+feed_key() {
+  case "$1" in
+    mac) echo darwin-aarch64 ;;
+    windows) echo windows-x86_64 ;;
+    linux) echo linux-x86_64 ;;
+  esac
+}
+
+if [[ "$PLATFORMS" == *windows* || "$PLATFORMS" == *linux* ]]; then
   [[ -n "$BUILD_HOST" ]] || die "$CONFIG_DIR/build-host is missing"
   build_host "test -e $SERVER/toolchain/ready" \
     || die "the build machine does not answer, or is not set up (build-server-setup.sh)"
-  git diff --quiet HEAD || die "there are uncommitted changes"
 fi
+git diff --quiet HEAD || die "there are uncommitted changes"
+mkdir -p "$OUT"
 
 if ! $TEST_BUILD; then
   [[ -f "$S3_ENV" ]] || die "$S3_ENV is missing"
   command -v aws >/dev/null || die "the aws command is not installed"
   gh auth status >/dev/null 2>&1 || die "gh is not signed in to GitHub"
-  s3 s3 ls "s3://$(bucket)/" >/dev/null || die "the storage server does not answer (releases only work on the home network)"
 
-  # Never replace or go below what people already have.
-  LATEST="$(curl -fsS "$PUBLIC_URL/latest.json" 2>/dev/null \
-    | python3 -c 'import json,sys; print(json.load(sys.stdin)["version"])' 2>/dev/null || true)"
-  if [[ -n "$LATEST" ]]; then
-    [[ "$LATEST" != "$VERSION" ]] || die "$VERSION is already out"
-    [[ "$(printf '%s\n' "$LATEST" "$VERSION" | sort -V | tail -1)" == "$VERSION" ]] \
-      || die "$LATEST is already out, and it is newer than $VERSION"
-  fi
+  # latest.json says what is out. Never replace that or go below it.
+  LIVE="$OUT/live.json"
+  live() { s3 s3 cp --quiet "s3://$(bucket)/latest.json" "$LIVE"; }
+  live || die "the storage server does not answer (releases only work on the home network)"
+  ALREADY="$(python3 - "$LIVE" "$VERSION" <<'PY'
+import json, sys
+live, version = json.load(open(sys.argv[1])), sys.argv[2]
+number = lambda text: [int(part) for part in text.split(".")]
+if number(live["version"]) > number(version):
+    sys.exit(f"Error: {live['version']} is already out, and it is newer than {version}")
+if live["version"] == version:
+    print(" ".join(live["platforms"]))
+PY
+  )" || exit 1
+  WANTED=""
+  for platform in $PLATFORMS; do
+    if [[ " $ALREADY " == *" $(feed_key "$platform") "* ]]; then
+      echo "$platform: $VERSION is already out"
+    else
+      WANTED="$WANTED $platform"
+    fi
+  done
+  PLATFORMS="$WANTED"
+  [[ -n "$PLATFORMS" ]] || die "there is nothing left to release for $VERSION"
 
   git fetch -q --tags origin
-  if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
-    $FROM_TAG || die "the tag $TAG exists already (use --from-tag to finish it)"
-    [[ -f "$OUT/$VERSION/latest.json" ]] || die "the files of $VERSION are not in $OUT any more"
-  else
-    ! $FROM_TAG || die "there is no tag $TAG"
-    [[ "$(git branch --show-current)" == main ]] || die "releases are made from main"
-    # Untracked notes are fine; an untracked file that would end up in the app is not.
-    [[ -z "$(git ls-files --others --exclude-standard dist src-tauri scripts)" ]] \
-      || die "there are untracked files in dist, src-tauri or scripts"
-    git push --dry-run -q origin main || die "cannot push to origin"
+  [[ "$(git branch --show-current)" == main ]] || die "releases are made from main"
+  if tagged; then
+    [[ "$(current_version)" == "$VERSION" ]] \
+      || die "the code is at $(current_version) by now: release that version instead"
+    git merge-base --is-ancestor "$TAG" HEAD || die "main does not contain $TAG"
   fi
+  # Untracked notes are fine; an untracked file that would end up in the app is not.
+  [[ -z "$(git ls-files --others --exclude-standard dist src-tauri scripts)" ]] \
+    || die "there are untracked files in dist, src-tauri or scripts"
+  git push --dry-run -q origin main || die "cannot push to origin"
 fi
 
 # --- Build ---
 
 FILES="$OUT/$VERSION"
+if $TEST_BUILD; then FILES="$OUT/test"; fi
 APP_ARCHIVE="DictaFlow-$VERSION-arm64.app.tar.gz"
 DMG="DictaFlow-$VERSION-arm64.dmg"
 SETUP="DictaFlow-$VERSION-x64-setup.exe"
 APPIMAGE="DictaFlow-$VERSION-x64.AppImage"
 
+# The files of a platform; the first is the one that updates install.
+files_of() {
+  case "$1" in
+    mac) echo "$APP_ARCHIVE $DMG" ;;
+    windows) echo "$SETUP" ;;
+    linux) echo "$APPIMAGE" ;;
+  esac
+}
+
 if [[ -z "$NOTES" ]]; then
-  if $FROM_TAG; then
+  if tagged; then
     NOTES="$(git tag -l --format='%(contents:body)' "$TAG")"
   else
-    LAST="$(git describe --tags --abbrev=0 --match 'v*' 2>/dev/null || true)"
+    LAST="$(git describe --tags --abbrev=0 --match 'v*' --exclude '*-*' 2>/dev/null || true)"
     NOTES="$(git log --no-merges --format='- %s' ${LAST:+"$LAST..HEAD"} | grep -Ev '^- DictaFlow [0-9.]+$' || true)"
   fi
 fi
@@ -144,12 +196,11 @@ fi
 # Builds and tests one of the other two on the build machine, and brings the file back.
 build_other() {
   local platform="$1" file="$2" folder="$SERVER/work/$1" out="$SERVER/work/out-$1"
-  progress start "$platform"
   build_host "systemctl is-active -q dictaflow-$platform" && { echo "another build is running"; return 1; }
   build_host "rm -rf $folder && mkdir -p $folder"
-  git archive HEAD | build_host "tar -x -C $folder"
+  git archive "$COMMIT" | build_host "tar -x -C $folder"
   build_host "systemd-run --quiet --collect --pipe --wait --unit=dictaflow-$platform --property=Nice=10 \
-    $SERVER/enter bash /work/$platform/scripts/build-on-server.sh $platform $(git rev-parse --short HEAD) /work/out-$platform"
+    $SERVER/enter bash /work/$platform/scripts/build-on-server.sh $platform $(git rev-parse --short "$COMMIT") /work/out-$platform"
   if [[ "$platform" == windows ]]; then
     build_host "timeout -k 10 600 bash $folder/scripts/smoke-wine.sh $out/*-setup.exe"
   else
@@ -157,7 +208,6 @@ build_other() {
   fi
   build_host "cat $out/*" >"$FILES/$file"
   sign_update "$file"
-  progress end "$platform"
 }
 
 # The key never leaves this Mac, so files from the build machine are signed here.
@@ -168,7 +218,7 @@ sign_update() {
 }
 
 build_mac() {
-  progress start mac
+  rm -rf "$BUNDLE"
   (
     cd src-tauri
     TAURI_SIGNING_PRIVATE_KEY="$(<"$UPDATER_KEY")"
@@ -179,6 +229,7 @@ build_mac() {
       --config '{"bundle":{"createUpdaterArtifacts":true}}' \
       -- --locked
   )
+  git diff --quiet "$COMMIT" -- dist src-tauri || die "the code changed while the Mac app was being built"
   codesign --verify --deep --strict "$APP"
   spctl --assess --type execute "$APP" || die "macOS would not open this app"
   xcrun stapler validate -q "$APP" || die "the notarization ticket is missing"
@@ -187,32 +238,110 @@ build_mac() {
   mv "$BUNDLE"/dmg/DictaFlow_*.dmg "$FILES/$DMG"
   "$ROOT/scripts/smoke-macos.sh" "$APP"
   rm -rf "$APP" # or Spotlight shows two
-  progress end mac
 }
 
+build() {
+  if [[ "$1" == mac ]]; then build_mac; else build_other "$1" "$(files_of "$1")"; fi
+  echo "$COMMIT" >"$FILES/$1.ready"
+}
+
+# Built and tested from this same commit by an earlier run that could not upload it.
+ready() { ! $TEST_BUILD && [[ "$(cat "$FILES/$1.ready" 2>/dev/null)" == "$COMMIT" ]]; }
+
+# --- Publish ---
+
+publish() {
+  local platform="$1" key file newest
+  key="$(feed_key "$platform")"
+  tagged || git tag -a "$TAG" "$COMMIT" -m "DictaFlow $VERSION" -m "$NOTES"
+  git push -q origin "refs/tags/$TAG"
+
+  for file in $(files_of "$platform"); do put "$FILES/$file" "$file"; done
+  for file in $(files_of "$platform"); do
+    [[ "$(curl -fsS "$PUBLIC_URL/$file" | shasum -a 256)" == "$(shasum -a 256 <"$FILES/$file")" ]] \
+      || die "$PUBLIC_URL/$file is not the file that was uploaded. $platform was not announced"
+  done
+  # Permanent links to the newest, for the README and the website.
+  case "$platform" in
+    mac) file="$DMG" newest=DictaFlow-arm64.dmg ;;
+    windows) file="$SETUP" newest=DictaFlow-Setup.exe ;;
+    linux) file="$APPIMAGE" newest=DictaFlow.AppImage ;;
+  esac
+  put "$FILES/$file" "$newest" --cache-control no-cache
+
+  # Last: from here on, installed apps see the version. Each platform has its own feed, so one
+  # that is behind keeps the version it has. Apps up to 1.0.2 read latest.json, and so does this
+  # script, to know what is out.
+  live
+  python3 - "$FILES" "$LIVE" "$VERSION" "$NOTES" "$key" "$PUBLIC_URL" "$(files_of "$platform")" <<'PY'
+import datetime, json, sys
+folder, live, version, notes, key, public, files = sys.argv[1:]
+name = files.split()[0]
+feed = {
+    "version": version,
+    "notes": notes,
+    "pub_date": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    "platforms": {key: {
+        "signature": open(f"{folder}/{name}.sig").read().strip(),
+        "url": f"{public}/{name}",
+    }},
+}
+json.dump(feed, open(f"{folder}/latest-{key}.json", "w"), indent=2, ensure_ascii=False)
+before = json.load(open(live))
+if before["version"] == version:
+    feed["platforms"] = {**before["platforms"], **feed["platforms"]}
+json.dump(feed, open(f"{folder}/latest.json", "w"), indent=2, ensure_ascii=False)
+PY
+  for file in "latest-$key.json" latest.json; do
+    put "$FILES/$file" "$file" --content-type application/json --cache-control no-cache
+  done
+
+  if [[ "$(git rev-parse "$TAG^{commit}")" != "$COMMIT" ]]; then
+    { git tag -a "$TAG-$platform" "$COMMIT" -m "DictaFlow $VERSION for $platform" \
+      && git push -q origin "refs/tags/$TAG-$platform"; } \
+      || echo "$platform is out, but the tag $TAG-$platform was not pushed"
+  fi
+  github_page || echo "$platform is out, but the GitHub page of $TAG is not up to date"
+}
+
+# GitHub gets the notes and links to what is out; the files stay on our own server.
+github_page() {
+  local links="" text
+  add() { if grep -q "\"$1\"" "$FILES/latest.json"; then links="$links${links:+ · }[$2]($PUBLIC_URL/$3)"; fi; }
+  add darwin-aarch64 "Mac (Apple silicon)" "$DMG"
+  add windows-x86_64 "Windows 10 and 11" "$SETUP"
+  add linux-x86_64 "Linux (AppImage)" "$APPIMAGE"
+  text="$NOTES
+
+**Download:** $links"
+  if gh release view "$TAG" >/dev/null 2>&1; then
+    gh release edit "$TAG" --notes "$text"
+  else
+    gh release create "$TAG" --verify-tag --title "DictaFlow $VERSION" --notes "$text"
+  fi
+}
+
+# --- Tests and the version ---
+
 # Whatever stops the release from here on shows in the module.
-if $FROM_TAG; then
-  progress begin "$VERSION" "$NOTES" upload
-else
-  progress begin "$VERSION" "$NOTES" tests mac windows linux tag upload
-fi
+# shellcheck disable=SC2086
+progress begin "$VERSION" "$NOTES" tests $PLATFORMS
 $TEST_BUILD || progress beat $$ &
 trap 'progress fail "The release stopped. Its output says why."' EXIT
 
-if ! $FROM_TAG; then
-  step "Tests"
-  progress start tests
-  (
-    cd src-tauri
-    cargo fmt --check
-    cargo clippy --locked --all-targets -- -D warnings
-    cargo test --locked
-  )
-  progress end tests
+step "Tests"
+progress start tests
+(
+  cd src-tauri
+  cargo fmt --check
+  cargo clippy --locked --all-targets -- -D warnings
+  cargo test --locked
+)
+progress end tests
 
-  if ! $TEST_BUILD && [[ "$(current_version)" != "$VERSION" ]]; then
-    step "Version $VERSION"
-    python3 - "$ROOT/src-tauri" "$(current_version)" "$VERSION" <<'PY'
+if ! $TEST_BUILD && [[ "$(current_version)" != "$VERSION" ]]; then
+  step "Version $VERSION"
+  python3 - "$ROOT/src-tauri" "$(current_version)" "$VERSION" <<'PY'
 import sys
 folder, old, new = sys.argv[1:]
 for name, before, after in [
@@ -226,99 +355,65 @@ for name, before, after in [
         sys.exit(f"version {old} not found in {name}")
     open(path, "w").write(text.replace(before, after))
 PY
-    git commit -q -m "DictaFlow $VERSION" -- src-tauri/tauri.conf.json src-tauri/Cargo.toml src-tauri/Cargo.lock
+  git commit -q -m "DictaFlow $VERSION" -- src-tauri/tauri.conf.json src-tauri/Cargo.toml src-tauri/Cargo.lock
+fi
+$TEST_BUILD || git push -q origin main
+
+COMMIT="$(git rev-parse HEAD)"
+
+# --- Build all at once, and publish each that passes ---
+
+step "Build and test:$PLATFORMS"
+LOGS="$OUT/logs"
+mkdir -p "$FILES" "$LOGS"
+for platform in $PLATFORMS; do
+  if ready "$platform"; then
+    : &
+  else
+    for file in $(files_of "$platform"); do rm -f "$FILES/$file" "$FILES/$file.sig"; done
+    rm -f "$FILES/$platform.ready"
+    progress start "$platform" "Building and testing"
+    (set -e; build "$platform") >"$LOGS/$platform.log" 2>&1 &
   fi
-  $TEST_BUILD || git push -q origin main
-
-  step "Build and test for Mac, Windows and Linux"
-  rm -rf "$BUNDLE" "$FILES"
-  mkdir -p "$FILES"
-  LOGS="$OUT/logs"
-  rm -rf "$LOGS"
-  mkdir -p "$LOGS"
-  (set -e; build_mac) >"$LOGS/mac.log" 2>&1 &
-  MAC=$!
-  (set -e; build_other windows "$SETUP") >"$LOGS/windows.log" 2>&1 &
-  WINDOWS=$!
-  (set -e; build_other linux "$APPIMAGE") >"$LOGS/linux.log" 2>&1 &
-  LINUX=$!
-  FAILED=""
-  for build in "mac $MAC" "windows $WINDOWS" "linux $LINUX"; do
-    name="${build% *}"
-    if wait "${build#* }"; then
-      echo "$name: built and tested"
-    else
-      FAILED="$FAILED $name"
-      echo "$name FAILED. The end of $LOGS/$name.log:" >&2
-      tail -25 "$LOGS/$name.log" >&2
-      progress fail "$(tail -25 "$LOGS/$name.log")" "$name"
-    fi
-  done
-  [[ -z "$FAILED" ]] || die "nothing was published; these failed:$FAILED"
-
-  python3 - "$FILES" "$VERSION" "$PUBLIC_URL" "$NOTES" \
-    "darwin-aarch64=$APP_ARCHIVE" "windows-x86_64=$SETUP" "linux-x86_64=$APPIMAGE" <<'PY'
-import datetime, json, sys
-folder, version, public, notes, *files = sys.argv[1:]
-platforms = {}
-for entry in files:
-    platform, name = entry.split("=")
-    signature = open(f"{folder}/{name}.sig").read().strip()
-    platforms[platform] = {"signature": signature, "url": f"{public}/{name}"}
-feed = {
-    "version": version,
-    "notes": notes,
-    "pub_date": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-    "platforms": platforms,
-}
-json.dump(feed, open(f"{folder}/latest.json", "w"), indent=2, ensure_ascii=False)
-PY
-fi
-
-if $TEST_BUILD; then
-  trap - EXIT
-  printf '\nBuilt and tested. Nothing was published. Files: %s\n' "$FILES"
-  exit 0
-fi
-
-if ! $FROM_TAG; then
-  progress start tag
-  git tag -a "$TAG" -m "DictaFlow $VERSION" -m "$NOTES"
-  git push -q origin "$TAG"
-  progress end tag
-fi
-
-# --- Publish ---
-
-step "Upload"
-progress start upload
-put() { s3 s3 cp --no-progress "$1" "s3://$(bucket)/$2" "${@:3}"; }
-put "$FILES/$APP_ARCHIVE" "$APP_ARCHIVE"
-put "$FILES/$DMG" "$DMG"
-put "$FILES/$SETUP" "$SETUP"
-put "$FILES/$APPIMAGE" "$APPIMAGE"
-# Permanent links to the newest, for the README and the website.
-put "$FILES/$DMG" "DictaFlow-arm64.dmg" --cache-control no-cache
-put "$FILES/$SETUP" "DictaFlow-Setup.exe" --cache-control no-cache
-put "$FILES/$APPIMAGE" "DictaFlow.AppImage" --cache-control no-cache
-for file in "$APP_ARCHIVE" "$DMG" "$SETUP" "$APPIMAGE"; do
-  published "$file" || die "$PUBLIC_URL/$file does not download. Nothing was announced; run again with --from-tag"
+  printf -v "BUILD_$platform" %s $!
 done
-# Last: from here on, installed apps see the version.
-put "$FILES/latest.json" "latest.json" --content-type application/json --cache-control no-cache
 
-step "GitHub release page"
-# GitHub gets the notes and a link; the files stay on our own server.
-if gh release view "$TAG" >/dev/null 2>&1; then
-  echo "$TAG is already there"
-else
-  gh release create "$TAG" --verify-tag --title "DictaFlow $VERSION" --notes "$NOTES
+DONE="" FAILED=""
+for platform in $PLATFORMS; do
+  build="BUILD_$platform"
+  if ! wait "${!build}"; then
+    FAILED="$FAILED $platform"
+    echo "$platform FAILED. The end of $LOGS/$platform.log:" >&2
+    tail -n 25 "$LOGS/$platform.log" >&2
+    progress fail "$(tail -n 25 "$LOGS/$platform.log")" "$platform"
+    continue
+  fi
+  echo "$platform: built and tested"
+  if ! $TEST_BUILD; then
+    progress start "$platform" "Publishing"
+    # In the background because "set -e" does nothing inside an "if".
+    (set -e; publish "$platform") &
+    if ! wait $!; then
+      FAILED="$FAILED $platform"
+      echo "$platform: publishing did not finish" >&2
+      progress fail "$platform was built, but publishing it did not finish. The release's output says why." "$platform"
+      continue
+    fi
+    echo "$platform: $VERSION is out"
+  fi
+  progress end "$platform"
+  DONE="$DONE $platform"
+done
 
-**Download:** [Mac (Apple silicon)]($PUBLIC_URL/$DMG) · [Windows 10 and 11]($PUBLIC_URL/$SETUP) · [Linux (AppImage)]($PUBLIC_URL/$APPIMAGE)" \
-    || echo "The version is out, but its GitHub page is not. Run: gh release create $TAG"
-fi
-
-progress end upload
-progress finish
 trap - EXIT
-printf '\nReleased DictaFlow %s for Mac, Windows and Linux: %s\n' "$VERSION" "$PUBLIC_URL"
+if $TEST_BUILD; then
+  printf '\nNothing was published. Passed:%s. Failed:%s. Files: %s\n' "${DONE:- none}" "${FAILED:- none}" "$FILES"
+elif [[ -z "$FAILED" ]]; then
+  progress finish
+  printf '\nReleased DictaFlow %s for%s: %s\n' "$VERSION" "$DONE" "$PUBLIC_URL"
+else
+  SUMMARY="Out:${DONE:- none}. Not out:$FAILED. Fix it, commit and run the same command: it does only what is missing."
+  progress finish "$SUMMARY"
+  printf '\nDictaFlow %s. %s\n' "$VERSION" "$SUMMARY" >&2
+fi
+[[ -z "$FAILED" ]]

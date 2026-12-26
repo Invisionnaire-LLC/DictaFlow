@@ -4,9 +4,10 @@
 release.sh and what it runs in the background call it for each change:
 
   release_progress.py begin <version> <notes> <step>...
-  release_progress.py start|end <step>
-  release_progress.py fail <message> [step]
-  release_progress.py finish
+  release_progress.py start <step> [what it is doing]
+  release_progress.py end <step>
+  release_progress.py fail <message> [step]   a step that fails doesn't stop the others
+  release_progress.py finish [summary]        failed if a step did
   release_progress.py beat <pid>     says every few seconds that the release still runs
 """
 import fcntl
@@ -18,11 +19,9 @@ import time
 FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "release-progress.json")
 LABELS = {
     "tests": "Run the tests",
-    "mac": "Mac: build, sign and notarize",
+    "mac": "Mac",
     "windows": "Windows",
     "linux": "Linux",
-    "tag": "Tag the version",
-    "upload": "Publish",
 }
 
 
@@ -61,18 +60,21 @@ def change(state, command, args):
         return None
     for step in state["steps"]:
         if command == "start" and step["id"] == args[0]:
-            step.update(state="running", startedAt=now(), endedAt=None)
+            started = step["startedAt"] if step["state"] == "running" else now()
+            step.update(state="running", startedAt=started, endedAt=None, detail="".join(args[1:]))
         elif command == "end" and step["id"] == args[0]:
             step.update(state="done", endedAt=now())
         elif command == "fail" and step["state"] == "running":
             if len(args) < 2 or step["id"] == args[1]:
                 step.update(state="failed", endedAt=now())
-            else:  # It only ran beside the one that failed.
-                step.update(state="waiting", startedAt=None)
     if command == "fail":
-        state.update(state="failed", endedAt=now(), error=args[0].strip()[-2000:])
+        state["error"] = f"{state['error']}\n\n{args[0].strip()[-1500:]}".strip()
+        if len(args) < 2:
+            state.update(state="failed", endedAt=now())
     elif command == "finish":
-        state.update(state="done", endedAt=now())
+        failed = any(step["state"] == "failed" for step in state["steps"])
+        state.update(state="failed" if failed else "done", endedAt=now())
+        state["error"] = "\n\n".join(filter(None, [*args, state["error"]]))
     return state
 
 

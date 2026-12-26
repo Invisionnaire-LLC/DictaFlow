@@ -17,9 +17,11 @@ storage server and offer what they find there. *By: Adrian.*
 until the user clicks. The offer waits for a dictation to finish and never takes focus, because the
 next dictation would otherwise be pasted into the wrong window. *By: default.*
 
-**Every release is for Mac, Windows and Linux**, built from the same commit, and nothing is published
-unless all three build and start. Each updates itself. On Linux that is only the AppImage, the one
-Linux file we publish. *By: Adrian, 2026-12-26.*
+**Every release is for Mac, Windows and Linux, and each goes out as soon as it works.** One that fails
+never holds back the others: it is fixed and released on its own, under the same version. This replaced
+"all three or none" after a Windows-only failure held back 1.0.2. Each platform has its own update file,
+so one that is behind keeps the version it has. Each updates itself. On Linux that is only the AppImage,
+the one Linux file we publish. *By: Adrian, 2026-12-26.*
 
 **Windows uses Vulkan instead of CUDA.** It runs on NVIDIA, AMD and Intel cards instead of only NVIDIA,
 needs no extra NVIDIA files, and can be built on our Linux machine. The installer brings its own Vulkan

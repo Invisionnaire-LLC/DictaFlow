@@ -40,7 +40,10 @@
   "plugins": {
     "updater": {
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDM1MjZCQTA5NzVEODA4OTQKUldTVUNOaDFDYm9tTlhoM0lCOXB4eVUwWXpEeDNZSVBybGZIUndvR3lyd1g2aVdrSkViNFVRUzgK",
-      "endpoints": ["https://storage.bml.gg/dictaflow-releases/latest.json"]
+      "endpoints": [
+        "https://storage.bml.gg/dictaflow-releases/latest-{{target}}-{{arch}}.json",
+        "https://storage.bml.gg/dictaflow-releases/latest.json"
+      ]
     }
   }
 }

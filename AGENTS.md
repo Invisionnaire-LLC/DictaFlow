@@ -75,7 +75,7 @@ src-tauri/
   Entitlements.plist / Entitlements.appstore.plist
   Info.plist
 scripts/                 Firma Developer ID + notarización + release App Store
-  release.sh             Publica una versión (o `--test-build`: compila y prueba sin publicar)
+  release.sh             Publica una versión, cada plataforma por su cuenta (`--test-build`: sin publicar)
   build-server-setup.sh  Prepara (una vez) los compiladores de Windows y Linux en la máquina de builds
   build-on-server.sh     Compila Windows o Linux allí; lo lanza release.sh
   smoke-{macos,linux,wine}.sh  Abren una app ya compilada con una carpeta temporal y comprueban que funciona
@@ -152,9 +152,14 @@ El bundle queda en `src-tauri/target/release/bundle/macos/DictaFlow.app`
 
 ### Publicar una versión
 
-`./scripts/release.sh 1.0.1 --notes "- Qué cambió"` hace commit, push, tag y publica para Mac, Windows y Linux
-a la vez, o para ninguno si uno falla: las apps instaladas la ofrecen en unas horas. **Pide permiso explícito cada vez**; prepararla no es permiso
-para publicarla. `--test-build` hace lo mismo sin publicar nada. Las llaves viven fuera del repo, en
+`./scripts/release.sh 1.0.1 --notes "- Qué cambió"` hace commit, push y tag, y publica
+Mac, Windows y Linux, cada uno en cuanto pasa sus pruebas: las apps instaladas la ofrecen en unas horas.
+**Pide permiso explícito para cada versión**; prepararla no es permiso para publicarla.
+
+**Si una plataforma falla, las demás salen igual.** Lee su log en `src-tauri/target/release-files/logs/`,
+arréglala, pruébala sola con `--test-build --platforms windows` (no publica nada), haz commit con permiso y repite el
+mismo comando: solo hace lo que falta. Sigue hasta que salga. Arregla solo lo de esa plataforma; un
+cambio en código compartido va en la versión siguiente. Las llaves viven fuera del repo, en
 `~/.config/dictaflow/`: nunca las imprimas ni las copies aquí.
 
 Las actualizaciones solo funcionan en paquetes firmados con `updater.key`. No cambies la `pubkey`
