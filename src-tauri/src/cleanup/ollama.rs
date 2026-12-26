@@ -10,6 +10,8 @@ use super::{finish_output, get_json, http_client, post_json, sorted_models, Clea
 
 pub const ENDPOINT: &str = "http://127.0.0.1:11434/api/generate";
 pub const TAGS_ENDPOINT: &str = "http://127.0.0.1:11434/api/tags";
+/// How long Settings waits to hear where a model runs.
+const LOOKUP_TIMEOUT: Duration = Duration::from_millis(800);
 
 #[derive(Serialize)]
 struct GenerateRequest<'a> {
@@ -44,6 +46,39 @@ struct TagsResponse {
 struct TagModel {
     name: String,
     size: Option<u64>,
+    /// Set for a model that runs on Ollama's servers, whatever it is called here.
+    #[serde(default)]
+    remote_host: Option<String>,
+}
+
+fn to_models(tags: TagsResponse) -> Vec<ModelInfo> {
+    sorted_models(tags.models.into_iter().map(|m| ModelInfo {
+        cloud: m.remote_host.is_some_and(|host| !host.is_empty()) || has_cloud_name(&m.name),
+        name: m.name,
+        size: m.size.unwrap_or_default(),
+    }))
+}
+
+/// Ollama names the models it runs itself like "gpt-oss:120b-cloud" or "kimi-k2:cloud".
+fn has_cloud_name(model: &str) -> bool {
+    let tag = model.rsplit_once(':').map_or("", |(_, tag)| tag.trim());
+    let tag = tag.to_ascii_lowercase();
+    tag == "cloud" || tag.ends_with("-cloud")
+}
+
+/// Whether Ollama would send the text to its own servers for this model.
+pub fn runs_in_cloud(model: &str) -> bool {
+    has_cloud_name(model)
+        || OllamaCleaner::new(LOOKUP_TIMEOUT, model.to_string())
+            .list_models()
+            .is_ok_and(|models| is_listed_as_cloud(&models, model))
+}
+
+/// "notes" is short for "notes:latest".
+fn is_listed_as_cloud(models: &[ModelInfo], model: &str) -> bool {
+    models
+        .iter()
+        .any(|m| m.cloud && (m.name == model || m.name.strip_suffix(":latest") == Some(model)))
 }
 
 pub struct OllamaCleaner {
@@ -54,7 +89,7 @@ pub struct OllamaCleaner {
 impl OllamaCleaner {
     pub fn new(timeout: Duration, model: String) -> Self {
         OllamaCleaner {
-            client: http_client(timeout),
+            client: http_client(timeout, ENDPOINT),
             model: RwLock::new(model),
         }
     }
@@ -70,11 +105,11 @@ impl Cleaner for OllamaCleaner {
     }
 
     fn list_models(&self) -> Result<Vec<ModelInfo>> {
-        let tags: TagsResponse = get_json(&self.client, TAGS_ENDPOINT, "ollama tags")?;
-        Ok(sorted_models(tags.models.into_iter().map(|m| ModelInfo {
-            name: m.name,
-            size: m.size.unwrap_or_default(),
-        })))
+        Ok(to_models(get_json(
+            &self.client,
+            TAGS_ENDPOINT,
+            "ollama tags",
+        )?))
     }
 
     fn request(&self, raw_text: &str, timeout: Option<Duration>) -> Result<String> {
@@ -94,5 +129,40 @@ impl Cleaner for OllamaCleaner {
         let decoded: GenerateResponse =
             post_json(&self.client, ENDPOINT, &body, timeout, "ollama")?;
         finish_output("ollama", &decoded.response, decoded.done_reason.as_deref())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn knows_which_models_run_on_ollamas_servers() {
+        let tags = r#"{"models":[
+            {"name":"gemma3:1b","size":815319791},
+            {"name":"gpt-oss:120b-cloud","size":384},
+            {"name":"kimi-k2:CLOUD"},
+            {"name":"my-notes:latest","remote_host":"https://ollama.com:443","size":300},
+            {"name":"cloud-writer:7b","remote_host":""}
+        ]}"#;
+        let models = to_models(serde_json::from_str(tags).unwrap());
+        let cloud: Vec<&str> = models
+            .iter()
+            .filter(|m| m.cloud)
+            .map(|m| m.name.as_str())
+            .collect();
+        assert_eq!(
+            cloud,
+            ["gpt-oss:120b-cloud", "kimi-k2:CLOUD", "my-notes:latest"]
+        );
+        for (model, in_cloud) in [
+            ("my-notes", true),
+            ("my-notes:latest", true),
+            ("my-notes:7b", false),
+            ("gemma3:1b", false),
+            ("cloud-writer:7b", false),
+        ] {
+            assert_eq!(is_listed_as_cloud(&models, model), in_cloud, "{model}");
+        }
     }
 }

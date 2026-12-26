@@ -151,7 +151,8 @@
 
   document.getElementById('refresh').addEventListener('click', refresh);
   document.getElementById('clear').addEventListener('click', async () => {
-    if (!confirm('Delete all history entries and recordings? This cannot be undone.')) return;
+    const question = "Delete all dictations, their audio and the app's log? This can't be undone.";
+    if (!(await DF.confirm(question, 'Delete all'))) return;
     try {
       await invoke('clear_history');
       entries = [];

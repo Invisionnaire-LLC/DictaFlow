@@ -1,5 +1,6 @@
 //! Small filesystem helpers shared across persistence modules.
 
+use std::ffi::OsStr;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -86,15 +87,54 @@ pub fn backup_corrupt_file(path: &Path, label: &str) {
     }
 }
 
+/// The backups `backup_corrupt_file` made of `path`.
+pub fn corrupt_backups(path: &Path, label: &str) -> Vec<PathBuf> {
+    let (Some(dir), Some(stem)) = (path.parent(), path.file_stem().and_then(OsStr::to_str)) else {
+        return Vec::new();
+    };
+    files_named(dir, &format!("{stem}.{label}.broken-"), ".json")
+}
+
+/// The files in `dir` whose names start with `prefix` and end with `suffix`.
+pub fn files_named(dir: &Path, prefix: &str, suffix: &str) -> Vec<PathBuf> {
+    let Ok(files) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    files
+        .filter_map(|file| Some(file.ok()?.path()))
+        .filter(|path| {
+            path.file_name()
+                .and_then(OsStr::to_str)
+                .is_some_and(|name| name.starts_with(prefix) && name.ends_with(suffix))
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
+    fn finds_the_backups_it_made() {
+        let path = app_dir().unwrap().join("backups").join("words.json");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        for name in ["words.json.tmp", "words.lock", "words.other.broken-1.json"] {
+            fs::write(path.with_file_name(name), "keep").unwrap();
+        }
+        assert!(corrupt_backups(&path, "words").is_empty());
+
+        fs::write(&path, "damaged").unwrap();
+        backup_corrupt_file(&path, "words");
+        let backups = corrupt_backups(&path, "words");
+        assert_eq!(backups.len(), 1);
+        assert_eq!(fs::read_to_string(&backups[0]).unwrap(), "damaged");
+    }
+
+    #[test]
     fn tests_never_use_the_real_data_folder() {
         let dir = app_dir().unwrap();
         assert!(dir.starts_with(std::env::temp_dir()));
-        assert!(!dir.starts_with(dirs::data_local_dir().unwrap()));
+        assert!(!dir.starts_with(dirs::data_local_dir().unwrap().join("DictaFlow")));
     }
 
     #[cfg(unix)]

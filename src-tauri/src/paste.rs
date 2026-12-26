@@ -6,42 +6,132 @@ use anyhow::{anyhow, Context, Result};
 use arboard::Clipboard;
 use tauri::AppHandle;
 
-pub fn paste(app: &AppHandle, text: &str, target_pid: Option<i32>) -> Result<()> {
-    let text = text.to_string();
-    let (tx, rx) = mpsc::channel();
-    app.run_on_main_thread(move || {
-        let result = paste_on_main(&text, target_pid);
-        let _ = tx.send(result);
-    })
-    .map_err(|e| anyhow!("schedule main-thread paste: {}", e))?;
+/// How long a dictation waits on the clipboard for the user to paste it by hand.
+const TIME_TO_PASTE_BY_HAND: Duration = Duration::from_secs(5 * 60);
 
-    rx.recv_timeout(Duration::from_secs(10))
-        .map_err(|e| anyhow!("paste worker timed out: {}", e))?
+/// The only place a dictation may be pasted, because it started there: an app on a Mac (its
+/// process id), a window elsewhere. `None` if that was DictaFlow on a Mac, or isn't known.
+#[cfg(target_os = "macos")]
+pub type Target = Option<i32>;
+#[cfg(not(target_os = "macos"))]
+pub type Target = Option<u64>;
+
+/// What became of a dictation that was to be pasted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+// Paste verification only exists on macOS.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub enum PasteOutcome {
+    Confirmed,
+    Unverified,
+    Failed,
+    /// Its target isn't in front any more, so it was only copied.
+    Copied,
 }
 
+pub fn paste(app: &AppHandle, text: &str, target: Target) -> Result<PasteOutcome> {
+    if text.is_empty() {
+        return Ok(PasteOutcome::Failed);
+    }
+    let text = text.to_string();
+    on_main_thread(app, "paste", Duration::from_secs(10), move |app| {
+        paste_on_main(app, &text, target)
+    })
+}
+
+/// Copy text because the user asked for it.
 pub fn copy_only(app: &AppHandle, text: &str) -> Result<()> {
     let text = text.to_string();
-    let (tx, rx) = mpsc::channel();
-    app.run_on_main_thread(move || {
-        let result = Clipboard::new()
-            .context("clipboard init")
-            .and_then(|mut cb| cb.set_text(text).context("clipboard write"));
-        let _ = tx.send(result);
+    on_main_thread(app, "copy", Duration::from_secs(5), move |_| {
+        Clipboard::new()
+            .context("clipboard init")?
+            .set_text(text)
+            .context("clipboard write")
     })
-    .map_err(|e| anyhow!("schedule main-thread copy: {}", e))?;
-
-    rx.recv_timeout(Duration::from_secs(5))
-        .map_err(|e| anyhow!("copy worker timed out: {}", e))?
 }
 
+/// Copy a dictation that can't be pasted, for the user to paste by hand.
+pub fn copy_dictation(app: &AppHandle, text: &str) -> Result<()> {
+    let text = text.to_string();
+    on_main_thread(app, "copy", Duration::from_secs(5), move |app| {
+        copy_privately(app, &text).map(drop)
+    })
+}
+
+/// Run `work` on the main thread, which clipboard and keyboard calls need, and wait for it.
+fn on_main_thread<T: Send + 'static>(
+    app: &AppHandle,
+    name: &str,
+    limit: Duration,
+    work: impl FnOnce(&AppHandle) -> Result<T> + Send + 'static,
+) -> Result<T> {
+    let (tx, rx) = mpsc::channel();
+    let handle = app.clone();
+    app.run_on_main_thread(move || {
+        let _ = tx.send(work(&handle));
+    })
+    .map_err(|e| anyhow!("schedule main-thread {name}: {e}"))?;
+
+    rx.recv_timeout(limit)
+        .map_err(|e| anyhow!("{name} worker timed out: {e}"))?
+}
+
+/// Put a dictation on this computer's clipboard. Clipboard managers, clipboard history
+/// and clipboards shared with other devices are told to skip it, and it is cleared after
+/// `TIME_TO_PASTE_BY_HAND` unless something else took its place. Returns the change count.
 #[cfg(target_os = "macos")]
-pub fn capture_frontmost_pid() -> Option<i32> {
+fn copy_privately(app: &AppHandle, text: &str) -> Result<isize> {
+    let change = pasteboard::write_private_text(pasteboard::general(), text)
+        .ok_or_else(|| anyhow!("clipboard write"))?;
+    let app = app.clone();
+    thread::spawn(move || {
+        thread::sleep(TIME_TO_PASTE_BY_HAND);
+        let _ = app.run_on_main_thread(move || {
+            pasteboard::clear_if_unchanged(pasteboard::general(), change);
+        });
+    });
+    Ok(change)
+}
+
+/// See the macOS version. On Wayland this is only used when `paste_wayland` fails.
+#[cfg(not(target_os = "macos"))]
+fn copy_privately(_: &AppHandle, text: &str) -> Result<()> {
+    let mut clipboard = Clipboard::new().context("clipboard init")?;
+    #[cfg(windows)]
+    let set = arboard::SetExtWindows::exclude_from_monitoring(clipboard.set());
+    #[cfg(not(windows))]
+    let set = arboard::SetExtLinux::exclude_from_history(clipboard.set());
+    set.text(text).context("clipboard write")?;
+
+    let text = text.to_string();
+    thread::spawn(move || {
+        // `clipboard` has to live this long, because on X11 the text goes when it does.
+        thread::sleep(TIME_TO_PASTE_BY_HAND);
+        if clipboard.get_text().is_ok_and(|now| now == text) {
+            let _ = clipboard.clear();
+        }
+    });
+    Ok(())
+}
+
+/// The app or window in front.
+#[cfg(target_os = "macos")]
+pub fn target_in_front() -> Target {
     macos::capture_frontmost_pid()
 }
 
-#[cfg(not(target_os = "macos"))]
-pub fn capture_frontmost_pid() -> Option<i32> {
-    None
+#[cfg(windows)]
+pub fn target_in_front() -> Target {
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetForegroundWindow() -> usize;
+    }
+    let window = unsafe { GetForegroundWindow() };
+    (window != 0).then_some(window as u64)
+}
+
+#[cfg(target_os = "linux")]
+pub fn target_in_front() -> Target {
+    linux::wayland_window_in_front().or_else(linux::x11_window_in_front)
 }
 
 #[cfg(target_os = "macos")]
@@ -62,127 +152,125 @@ pub fn field_texts(pid: i32) -> Vec<String> {
     macos::field_texts(pid)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-// Paste verification only exists on macOS.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-enum PasteOutcome {
-    Confirmed,
-    Unverified,
-    Failed,
+#[cfg(target_os = "macos")]
+fn paste_on_main(app: &AppHandle, text: &str, target_pid: Target) -> Result<PasteOutcome> {
+    if macos::is_gone(target_pid) {
+        copy_privately(app, text)?;
+        return Ok(PasteOutcome::Copied);
+    }
+    macos::ensure_target_active(target_pid);
+
+    let before = macos::read_focused_text(target_pid);
+    let field_unreadable = before.is_none();
+    // Terminals accept ⌘V reliably but their AX text can't be verified, so
+    // running AX insert and/or the typing fallback paints the text twice.
+    let is_terminal =
+        macos::target_bundle_id(target_pid).is_some_and(|id| macos::is_terminal_bundle_id(&id));
+    // Not which app it is: the log shouldn't tell where the user dictates.
+    tracing::debug!(
+        "paste target: terminal={is_terminal} field_readable={}",
+        !field_unreadable
+    );
+
+    // Only use AX insert when the field is readable (Cursor, Notes, etc.).
+    // Electron apps (Telegram, Slack) often report AX success without inserting,
+    // which blocks the clipboard fallback. Never stop on Unverified for those.
+    if !field_unreadable
+        && !is_terminal
+        && macos::try_ax_insert_text(text, target_pid)
+        && macos::measure_paste_outcome(text, before.as_deref(), target_pid)
+            == PasteOutcome::Confirmed
+    {
+        tracing::info!("paste via accessibility insert ({})", text.len());
+        return Ok(PasteOutcome::Confirmed);
+    }
+
+    let board = pasteboard::general();
+    let previous = pasteboard::Snapshot::take(board);
+    let transcript_change = copy_privately(app, text)?;
+
+    thread::sleep(Duration::from_millis(30));
+    macos::synth_paste_cgevent(target_pid).context("synth paste")?;
+    thread::sleep(Duration::from_millis(250));
+
+    let mut outcome = macos::measure_paste_outcome(text, before.as_deref(), target_pid);
+    if should_type_fallback(outcome, is_terminal) {
+        if target_pid.is_some_and(|pid| !macos::is_in_front(pid)) {
+            return Ok(PasteOutcome::Copied);
+        }
+        tracing::debug!("clipboard paste failed; trying direct typing");
+        macos::type_text_directly(text).context("direct typing")?;
+        outcome = macos::measure_paste_outcome(text, before.as_deref(), target_pid);
+        tracing::info!("paste via direct typing ({}, {:?})", text.len(), outcome);
+    } else {
+        tracing::info!("paste via clipboard+cmd+v ({}, {:?})", text.len(), outcome);
+    }
+
+    finish_clipboard(board, previous, transcript_change, outcome);
+
+    // What a terminal shows is no proof that the paste failed.
+    if is_terminal && outcome == PasteOutcome::Failed {
+        outcome = PasteOutcome::Unverified;
+    }
+    Ok(outcome)
 }
 
-fn paste_on_main(text: &str, target_pid: Option<i32>) -> Result<()> {
-    if text.is_empty() {
-        return Ok(());
+/// No field verification off macOS, so the transcript stays on the clipboard (the
+/// previous contents are not restored).
+#[cfg(not(target_os = "macos"))]
+fn paste_on_main(app: &AppHandle, text: &str, target: Target) -> Result<PasteOutcome> {
+    if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        if let Ok(outcome) = paste_wayland(text, target) {
+            return Ok(outcome);
+        }
     }
 
-    #[cfg(target_os = "macos")]
-    {
-        macos::ensure_target_active(target_pid);
-
-        let before = macos::read_focused_text(target_pid);
-        let field_unreadable = before.is_none();
-        let bundle_id = macos::target_bundle_id(target_pid);
-        tracing::debug!(
-            "paste target={:?} field_readable={}",
-            bundle_id,
-            !field_unreadable
-        );
-        // Terminals accept ⌘V reliably but their AX text can't be verified, so
-        // running AX insert and/or the typing fallback paints the text twice.
-        let is_terminal = bundle_id
-            .as_deref()
-            .is_some_and(macos::is_terminal_bundle_id);
-
-        // Only use AX insert when the field is readable (Cursor, Notes, etc.).
-        // Electron apps (Telegram, Slack) often report AX success without inserting,
-        // which blocks the clipboard fallback. Never stop on Unverified for those.
-        if !field_unreadable
-            && !is_terminal
-            && macos::try_ax_insert_text(text, target_pid)
-            && macos::measure_paste_outcome(text, before.as_deref(), target_pid)
-                == PasteOutcome::Confirmed
-        {
-            tracing::info!("paste via accessibility insert ({})", text.len());
-            return Ok(());
-        }
-
-        let mut clipboard = Clipboard::new().context("clipboard init")?;
-        let board = pasteboard::general();
-        let previous = pasteboard::Snapshot::take(board);
-        clipboard
-            .set_text(text.to_string())
-            .context("clipboard write")?;
-        let transcript_change = pasteboard::change_count(board);
-
-        thread::sleep(Duration::from_millis(30));
-        macos::synth_paste_cgevent(target_pid).context("synth paste")?;
-        thread::sleep(Duration::from_millis(250));
-
-        let mut outcome = macos::measure_paste_outcome(text, before.as_deref(), target_pid);
-        if should_type_fallback(outcome, is_terminal) {
-            tracing::debug!("clipboard paste failed; trying direct typing");
-            macos::type_text_directly(text).context("direct typing")?;
-            outcome = macos::measure_paste_outcome(text, before.as_deref(), target_pid);
-            tracing::info!("paste via direct typing ({}, {:?})", text.len(), outcome);
-        } else {
-            tracing::info!("paste via clipboard+cmd+v ({}, {:?})", text.len(), outcome);
-        }
-
-        finish_clipboard(board, previous, transcript_change, outcome);
-
-        Ok(())
+    copy_privately(app, text)?;
+    thread::sleep(Duration::from_millis(30));
+    if target_in_front() != target {
+        return Ok(PasteOutcome::Copied);
     }
-
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = target_pid;
-        if std::env::var_os("WAYLAND_DISPLAY").is_some() && paste_wayland(text).is_ok() {
-            return Ok(());
-        }
-
-        // No field verification off macOS, so the transcript stays on the
-        // clipboard (the previous contents are not restored).
-        Clipboard::new()
-            .context("clipboard init")?
-            .set_text(text.to_string())
-            .context("clipboard write")?;
-        thread::sleep(Duration::from_millis(30));
-        synth_paste_enigo().context("synth paste")?;
-        thread::sleep(Duration::from_millis(50));
-        tracing::info!("paste via clipboard+ctrl+v ({})", text.len());
-        Ok(())
-    }
+    synth_paste_enigo().context("synth paste")?;
+    thread::sleep(Duration::from_millis(50));
+    tracing::info!("paste via clipboard+ctrl+v ({})", text.len());
+    Ok(PasteOutcome::Unverified)
 }
 
 #[cfg(not(target_os = "macos"))]
-fn paste_wayland(text: &str) -> Result<()> {
+fn paste_wayland(text: &str, target: Target) -> Result<PasteOutcome> {
+    // Hidden from clipboard managers, which older versions of wl-copy can't do.
+    wl_copy(&["--sensitive"], text).or_else(|_| wl_copy(&[], text))?;
+
+    thread::sleep(Duration::from_millis(30));
+    if target_in_front() != target {
+        return Ok(PasteOutcome::Copied);
+    }
+    synth_paste_wtype().context("wtype paste")?;
+    thread::sleep(Duration::from_millis(50));
+    tracing::info!("paste via wl-copy+wtype ({})", text.len());
+    Ok(PasteOutcome::Unverified)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn wl_copy(args: &[&str], text: &str) -> Result<()> {
+    use std::io::Write;
+
     let mut child = std::process::Command::new("wl-copy")
+        .args(args)
         .stdin(std::process::Stdio::piped())
         .spawn()
         .context("wl-copy spawn")?;
-
-    {
-        use std::io::Write;
-        let stdin = child
-            .stdin
-            .as_mut()
-            .ok_or_else(|| anyhow!("wl-copy stdin unavailable"))?;
-        stdin
-            .write_all(text.as_bytes())
-            .context("wl-copy stdin write")?;
-    }
+    let written = child
+        .stdin
+        .take()
+        .ok_or_else(|| anyhow!("wl-copy stdin unavailable"))?
+        .write_all(text.as_bytes());
 
     let status = child.wait().context("wl-copy wait")?;
     if !status.success() {
         return Err(anyhow!("wl-copy exited with {status}"));
     }
-
-    thread::sleep(Duration::from_millis(30));
-    synth_paste_wtype().context("wtype paste")?;
-    thread::sleep(Duration::from_millis(50));
-    tracing::info!("paste via wl-copy+wtype ({})", text.len());
-    Ok(())
+    written.context("wl-copy stdin write")
 }
 
 /// Put the previous contents back after a confirmed paste; otherwise leave the
@@ -254,16 +342,16 @@ fn synth_paste_wtype() -> Result<()> {
     }
 }
 
-/// Press Enter/Return (used by the "auto-submit after dictation" option).
-pub fn press_enter(app: &AppHandle) -> Result<()> {
-    let (tx, rx) = mpsc::channel();
-    app.run_on_main_thread(move || {
-        let _ = tx.send(press_enter_sync());
+/// Press Enter/Return (used by the "auto-submit after dictation" option), but only if
+/// `target` is known and still in front: what is sent can't be taken back. Returns
+/// whether it was pressed.
+pub fn press_enter(app: &AppHandle, target: Target) -> Result<bool> {
+    on_main_thread(app, "enter", Duration::from_secs(5), move |_| {
+        if target.is_none() || target_in_front() != target {
+            return Ok(false);
+        }
+        press_enter_sync().map(|()| true)
     })
-    .map_err(|e| anyhow!("schedule main-thread enter: {}", e))?;
-
-    rx.recv_timeout(Duration::from_secs(5))
-        .map_err(|e| anyhow!("enter worker timed out: {}", e))?
 }
 
 fn press_enter_sync() -> Result<()> {
@@ -314,6 +402,7 @@ mod macos {
 
     use anyhow::{Context, Result};
     use core_foundation::base::{CFRelease, CFType, CFTypeRef, TCFType};
+    use core_foundation::boolean::CFBoolean;
     use core_foundation::number::CFNumber;
     use core_foundation::string::CFString;
     use enigo::{Enigo, Keyboard, Settings};
@@ -391,6 +480,28 @@ mod macos {
             } else {
                 Some(pid)
             }
+        }
+    }
+
+    /// Whether the app has quit since, or, if the dictation started in DictaFlow itself,
+    /// whether another app is in front now.
+    pub fn is_gone(target_pid: Option<i32>) -> bool {
+        match target_pid {
+            Some(pid) => unsafe { running_app(pid) }.is_none(),
+            None => capture_frontmost_pid().is_some(),
+        }
+    }
+
+    /// Whether an app is in front, according to the app. What `capture_frontmost_pid` says
+    /// only changes while the main thread is idle, and during a paste it isn't.
+    pub fn is_in_front(pid: i32) -> bool {
+        unsafe {
+            let app = AxElement::new(AXUIElementCreateApplication(pid));
+            ax_copy_attr(app.as_ptr(), "AXFrontmost")
+                .and_then(|front| {
+                    CFType::wrap_under_create_rule(front).downcast_into::<CFBoolean>()
+                })
+                .is_some_and(bool::from)
         }
     }
 
@@ -604,6 +715,10 @@ mod macos {
                 if let Some(element) = focused_element_for_root(root.as_ptr()) {
                     return Some(element);
                 }
+                // The next one could be in another app.
+                if !is_in_front(pid) {
+                    return None;
+                }
             }
             let root = AxElement::new(AXUIElementCreateSystemWide());
             focused_element_for_root(root.as_ptr())
@@ -689,6 +804,76 @@ mod macos {
     }
 }
 
+#[cfg(target_os = "linux")]
+mod linux {
+    use std::process::Command;
+
+    use serde_json::Value;
+
+    /// Wayland doesn't tell apps which window is in front, but these compositors have a
+    /// command that does.
+    pub fn wayland_window_in_front() -> Option<u64> {
+        let running = |variable| std::env::var_os(variable).is_some();
+        let ask = |command: &str, args: &[&str]| -> Option<Value> {
+            let output = Command::new(command).args(args).output().ok()?;
+            serde_json::from_slice(&output.stdout).ok()
+        };
+        if running("NIRI_SOCKET") {
+            niri_window(&ask("niri", &["msg", "--json", "focused-window"])?)
+        } else if running("SWAYSOCK") {
+            sway_window(&ask("swaymsg", &["--raw", "-t", "get_tree"])?)
+        } else if running("HYPRLAND_INSTANCE_SIGNATURE") {
+            hyprland_window(&ask("hyprctl", &["-j", "activewindow"])?)
+        } else {
+            None
+        }
+    }
+
+    pub fn niri_window(window: &Value) -> Option<u64> {
+        window["id"].as_u64()
+    }
+
+    /// Sway answers with all windows, nested in the containers and screens they are in.
+    pub fn sway_window(node: &Value) -> Option<u64> {
+        if node["focused"] == true {
+            return node["id"].as_u64();
+        }
+        ["nodes", "floating_nodes"]
+            .iter()
+            .filter_map(|key| node[key].as_array())
+            .flatten()
+            .find_map(sway_window)
+    }
+
+    pub fn hyprland_window(window: &Value) -> Option<u64> {
+        let address = window["address"].as_str()?.strip_prefix("0x")?;
+        u64::from_str_radix(address, 16).ok()
+    }
+
+    /// On Wayland this only knows the windows of X11 apps.
+    pub fn x11_window_in_front() -> Option<u64> {
+        use x11rb::connection::Connection;
+        use x11rb::protocol::xproto::{AtomEnum, ConnectionExt};
+
+        let (x11, screen) = x11rb::connect(None).ok()?;
+        let root = x11.setup().roots.get(screen)?.root;
+        let name = b"_NET_ACTIVE_WINDOW";
+        let property = x11.intern_atom(false, name).ok()?.reply().ok()?.atom;
+        let active = x11
+            .get_property(false, root, property, AtomEnum::WINDOW, 0, 1)
+            .ok()?
+            .reply()
+            .ok()?;
+        let window = match active.value32().and_then(|mut value| value.next()) {
+            Some(window) => window,
+            // The window manager doesn't tell, so take the window that gets the keys.
+            None => x11.get_input_focus().ok()?.reply().ok()?.focus,
+        };
+        // 0 is no window, and 1 whichever one is under the pointer.
+        (window > 1).then_some(window.into())
+    }
+}
+
 /// Saving and restoring everything on a pasteboard, not just its text.
 #[cfg(target_os = "macos")]
 #[allow(deprecated)]
@@ -710,6 +895,17 @@ mod pasteboard {
     /// Apps like Excel offer many formats and only build each one when it is read.
     const MAX_READ_TIME: Duration = Duration::from_secs(2);
 
+    /// Marks passwords. See nspasteboard.org for this and the other two.
+    const CONCEALED: &str = "org.nspasteboard.ConcealedType";
+    /// Clipboard managers skip contents with any of these marks.
+    const PRIVATE_MARKS: [&str; 3] = [
+        CONCEALED,
+        "org.nspasteboard.TransientType",
+        "org.nspasteboard.AutoGeneratedType",
+    ];
+    /// `NSPasteboardContentsCurrentHostOnly`: not shared with the user's other devices.
+    const THIS_MAC_ONLY: usize = 1;
+
     pub fn general() -> Board {
         unsafe { msg_send![class!(NSPasteboard), generalPasteboard] }
     }
@@ -717,6 +913,39 @@ mod pasteboard {
     /// Goes up every time any app replaces the contents.
     pub fn change_count(board: Board) -> isize {
         unsafe { msg_send![board, changeCount] }
+    }
+
+    /// Replace the contents with `text`, for this Mac only and hidden from clipboard
+    /// managers. Returns the new change count, or `None` if it could not be written.
+    pub fn write_private_text(board: Board, text: &str) -> Option<isize> {
+        autoreleasepool(|| unsafe {
+            let item = StrongPtr::new(msg_send![class!(NSPasteboardItem), new]);
+            let _: BOOL =
+                msg_send![*item, setString: *string(text) forType: NSPasteboardTypeString];
+            for mark in PRIVATE_MARKS {
+                let _: BOOL = msg_send![*item, setString: *string("") forType: *string(mark)];
+            }
+            let items: id = msg_send![class!(NSArray), arrayWithObject: *item];
+            replace_contents(board, items, THIS_MAC_ONLY).then(|| change_count(board))
+        })
+    }
+
+    /// Empty `board`, unless something was copied after `change`.
+    pub fn clear_if_unchanged(board: Board, change: isize) {
+        if change_count(board) == change {
+            let _: isize = unsafe { msg_send![board, clearContents] };
+            tracing::info!("dictation cleared from the clipboard");
+        }
+    }
+
+    unsafe fn replace_contents(board: Board, items: id, options: usize) -> bool {
+        let _: isize = msg_send![board, prepareForNewContentsWithOptions: options];
+        let written: BOOL = msg_send![board, writeObjects: items];
+        written == YES
+    }
+
+    unsafe fn string(text: &str) -> StrongPtr {
+        StrongPtr::new(NSString::alloc(cocoa::base::nil).init_str(text))
     }
 
     /// An `NSArray` of new `NSPasteboardItem`s holding copies of all the data.
@@ -737,6 +966,7 @@ mod pasteboard {
                     let _: () = msg_send![*copies, removeAllObjects];
                     let copy = StrongPtr::new(msg_send![class!(NSPasteboardItem), new]);
                     copy_type(board, *copy, NSPasteboardTypeString);
+                    copy_type(board, *copy, *string(CONCEALED));
                     add_unless_empty(*copies, *copy);
                 }
                 (count(*copies) > 0).then_some(Self(copies))
@@ -747,9 +977,23 @@ mod pasteboard {
         /// exception if the same items are written twice.
         pub fn restore(self, board: Board) -> bool {
             autoreleasepool(|| unsafe {
-                let _: isize = msg_send![board, clearContents];
-                let written: BOOL = msg_send![board, writeObjects: *self.0];
-                written == YES
+                // Password managers copy for this Mac only, and it has to stay that way.
+                let options = if self.is_concealed() {
+                    THIS_MAC_ONLY
+                } else {
+                    0
+                };
+                replace_contents(board, *self.0, options)
+            })
+        }
+
+        unsafe fn is_concealed(&self) -> bool {
+            let concealed = string(CONCEALED);
+            (0..count(*self.0)).any(|i| {
+                let item: id = msg_send![*self.0, objectAtIndex: i];
+                let types: id = msg_send![item, types];
+                let found: BOOL = msg_send![types, containsObject: *concealed];
+                found != NO
             })
         }
     }
@@ -757,8 +1001,7 @@ mod pasteboard {
     /// Copy every item into `copies`. `false` when a limit was reached first.
     unsafe fn copy_items(board: Board, copies: id, max_bytes: usize, max_time: Duration) -> bool {
         let started = Instant::now();
-        let promise = NSString::alloc(cocoa::base::nil).init_str("com.apple.pasteboard.promised");
-        let promise = StrongPtr::new(promise);
+        let promise = string("com.apple.pasteboard.promised");
         let mut bytes = 0;
 
         let items: id = msg_send![board, pasteboardItems];
@@ -865,6 +1108,37 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
+    fn an_app_that_quit_is_no_place_to_paste() {
+        assert!(super::macos::is_gone(Some(i32::MAX)));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn finds_the_window_in_front_on_wayland() {
+        use super::linux::{hyprland_window, niri_window, sway_window};
+        use serde_json::{json, Value};
+
+        assert_eq!(niri_window(&json!({"id": 12, "title": "Chat"})), Some(12));
+        assert_eq!(niri_window(&Value::Null), None);
+
+        let windows = |focused: u64| {
+            let window = |id: u64| json!({"id": id, "focused": id == focused, "nodes": []});
+            json!({"id": 1, "focused": false, "nodes": [
+                {"id": 2, "focused": false, "nodes": [window(5), window(6)],
+                 "floating_nodes": [window(7)]},
+            ]})
+        };
+        assert_eq!(sway_window(&windows(6)), Some(6));
+        assert_eq!(sway_window(&windows(7)), Some(7));
+        assert_eq!(sway_window(&windows(99)), None);
+
+        let window = json!({"address": "0x5a7f3c2b1d40", "mapped": true});
+        assert_eq!(hyprland_window(&window), Some(0x5a7f_3c2b_1d40));
+        assert_eq!(hyprland_window(&json!({})), None);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
     fn non_string_accessibility_values_are_ignored() {
         use super::macos::cf_type_to_string;
         use core_foundation::base::{CFRetain, CFTypeRef, TCFType};
@@ -907,7 +1181,7 @@ mod pasteboard_tests {
     use objc::{class, msg_send, sel, sel_impl};
     use parking_lot::{Mutex, MutexGuard};
 
-    use super::pasteboard::{change_count, Snapshot};
+    use super::pasteboard::{change_count, clear_if_unchanged, write_private_text, Snapshot};
     use super::{finish_clipboard, PasteOutcome};
 
     const TEXT: &str = "public.utf8-plain-text";
@@ -1065,8 +1339,41 @@ mod pasteboard_tests {
     }
 
     #[test]
+    fn dictations_are_hidden_from_clipboard_managers() {
+        let board = TestBoard::new(&mixed_contents());
+        let change = write_private_text(board.0, "hola ñ 👋").unwrap();
+        assert_eq!(change, change_count(board.0));
+        assert_eq!(
+            board.read(),
+            vec![item(&[
+                (TEXT, "hola ñ 👋".as_bytes()),
+                ("org.nspasteboard.ConcealedType", b""),
+                ("org.nspasteboard.TransientType", b""),
+                ("org.nspasteboard.AutoGeneratedType", b""),
+            ])]
+        );
+    }
+
+    #[test]
+    fn only_a_dictation_that_is_still_there_is_cleared() {
+        let board = TestBoard::new(&vec![]);
+        let change = write_private_text(board.0, "transcript").unwrap();
+        board.write(&mixed_contents());
+        let copied = board.read();
+        clear_if_unchanged(board.0, change);
+        assert_eq!(board.read(), copied);
+
+        let change = write_private_text(board.0, "transcript").unwrap();
+        clear_if_unchanged(board.0, change);
+        assert!(board.read().is_empty());
+    }
+
+    #[test]
     fn contents_over_a_limit_keep_only_their_text() {
-        let text_only = vec![item(&[(TEXT, "hola ñ".as_bytes())])];
+        let text_only = vec![item(&[
+            (TEXT, "hola ñ".as_bytes()),
+            ("org.nspasteboard.ConcealedType", b""),
+        ])];
         for (max_bytes, max_time) in [(10, LONG), (usize::MAX, Duration::ZERO)] {
             let board = TestBoard::new(&mixed_contents());
             let previous = Snapshot::take_within(board.0, max_bytes, max_time).unwrap();

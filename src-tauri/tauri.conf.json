@@ -29,7 +29,8 @@
     "shortDescription": "Local-first dictation tool",
     "longDescription": "Hold a hotkey, speak, release. DictaFlow transcribes locally with Whisper and cleans up with Ollama.",
     "windows": {
-      "webviewInstallMode": { "type": "embedBootstrapper" }
+      "webviewInstallMode": { "type": "embedBootstrapper" },
+      "nsis": { "installerHooks": "./windows/hooks.nsh" }
     },
     "macOS": {
       "signingIdentity": null,

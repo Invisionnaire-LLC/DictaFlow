@@ -18,6 +18,7 @@
       --accent-strong: #1976d2;
       --success: #81c784;
       --error: #ef9a9a;
+      --warning: #ffcc80;
       --radius: 10px;
       --radius-sm: 6px;
     }
@@ -405,6 +406,7 @@
 
     .msg.ok { color: var(--success); }
     .msg.err { color: var(--error); }
+    .msg.warn { color: var(--warning); }
 
     .progress-track {
       height: 8px;
@@ -618,6 +620,7 @@
           <div class="card-title">Cleanup engine</div>
           <p class="hint" style="margin-top:0;margin-bottom:12px">Polishes the transcript after rules cleanup. Rules always run first.</p>
           <div id="cleanupStatus" class="msg" style="margin-top:0;margin-bottom:12px" aria-live="polite"></div>
+          <div id="cleanupNotice" class="msg warn" style="margin-top:0;margin-bottom:12px" hidden></div>
 
           <div class="field">
             <label for="cleanupBackend">Engine</label>

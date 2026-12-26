@@ -33,6 +33,7 @@
     const cleanupListEl = document.getElementById("cleanupList");
     const cleanupMsgEl = document.getElementById("cleanupMsg");
     const cleanupStatusEl = document.getElementById("cleanupStatus");
+    const cleanupNoticeEl = document.getElementById("cleanupNotice");
     const cleanupModelLabelEl = document.getElementById("cleanupModelLabel");
     const cleanupHintEl = document.getElementById("cleanupHint");
     const cleanupSaveBtn = document.getElementById("cleanupSave");
@@ -172,6 +173,19 @@
       setCleanupHint(lm);
     }
 
+    // Shown for as long as the engine in use may send dictations away from this computer.
+    async function showCleanupNotice() {
+      const warning = await invoke("get_cleanup_warning", { backend: cleanupBackend }).catch(String);
+      cleanupNoticeEl.textContent = warning || "";
+      cleanupNoticeEl.hidden = !warning;
+    }
+
+    // Ask before a choice that may send dictations away from this computer.
+    async function agreesToCleanup(choice) {
+      const warning = await invoke("get_cleanup_warning", choice);
+      return !warning || DF.confirm(warning, "Use it");
+    }
+
     // `cfg` is passed in when the caller already has a fresh cleanup config,
     // saving a round-trip (with LM Studio, each one can hit the server).
     async function loadCleanupModels(cfg = null) {
@@ -193,7 +207,8 @@
         for (const model of models) {
           if (names.has(model.name)) continue;
           names.add(model.name);
-          comboItems.push({ value: model.name, meta: lm ? "" : formatBytes(model.size) });
+          const size = lm ? "" : formatBytes(model.size);
+          comboItems.push({ value: model.name, meta: model.cloud ? "on Ollama's servers" : size });
         }
         if (current && !names.has(current)) {
           setCleanupMessage(`Current: ${current} (manual model)`, "");
@@ -220,6 +235,7 @@
       cleanupModelEl.disabled = false;
       cleanupSaveBtn.disabled = true;
       renderComboList();
+      showCleanupNotice();
     }
 
     async function loadCleanupConfig() {
@@ -524,11 +540,17 @@
     // Switching engine persists immediately and reloads that backend's models.
     cleanupBackendEl.addEventListener("change", async () => {
       setCleanupMessage("Switching…");
+      const choice = {
+        backend: cleanupBackendEl.value,
+        baseUrl: cleanupIsLmStudio() ? lmstudioBaseUrlEl.value.trim() : null,
+      };
       try {
-        const cfg = await invoke("set_cleanup_backend", {
-          backend: cleanupBackendEl.value,
-          baseUrl: cleanupIsLmStudio() ? lmstudioBaseUrlEl.value.trim() : null,
-        });
+        if (!(await agreesToCleanup(choice))) {
+          cleanupBackendEl.value = cleanupBackend;
+          setCleanupMessage("");
+          return;
+        }
+        const cfg = await invoke("set_cleanup_backend", choice);
         cleanupBackend = cfg.backend;
         cleanupBackendEl.value = cfg.backend;
         lmstudioBaseUrlEl.value = cfg.base_url || "";
@@ -542,11 +564,14 @@
     // Applying a new LM Studio URL re-points the backend, then reloads models.
     lmstudioUrlSaveBtn.addEventListener("click", async () => {
       setCleanupMessage("Applying…");
+      const choice = { backend: "lmstudio", baseUrl: lmstudioBaseUrlEl.value.trim() };
       try {
-        const cfg = await invoke("set_cleanup_backend", {
-          backend: "lmstudio",
-          baseUrl: lmstudioBaseUrlEl.value.trim(),
-        });
+        if (!(await agreesToCleanup(choice))) {
+          lmstudioBaseUrlEl.value = (await invoke("get_cleanup_config")).base_url;
+          setCleanupMessage("");
+          return;
+        }
+        const cfg = await invoke("set_cleanup_backend", choice);
         lmstudioBaseUrlEl.value = cfg.base_url || "";
         await loadCleanupModels(cfg);
       } catch (err) {
@@ -557,11 +582,18 @@
     cleanupSaveBtn.addEventListener("click", async () => {
       cleanupSaveBtn.disabled = true;
       setCleanupMessage("");
+      const model = cleanupModelEl.value.trim();
       try {
-        const saved = await invoke("set_cleanup_model", { model: cleanupModelEl.value.trim() });
+        // With LM Studio, only the server decides where dictations go.
+        if (cleanupBackend === "ollama" && !(await agreesToCleanup({ backend: "ollama", model }))) {
+          cleanupModelEl.value = currentCleanupModel;
+          return;
+        }
+        const saved = await invoke("set_cleanup_model", { model });
         currentCleanupModel = saved;
         cleanupModelEl.value = saved;
         setCleanupMessage(saved ? `Saved: ${saved}` : "Saved: (first available)", "ok");
+        showCleanupNotice();
       } catch (err) {
         setCleanupMessage(String(err), "err");
         cleanupSaveBtn.disabled = false;
@@ -928,16 +960,23 @@
       .then((enabled) => { saveRecordingsEl.checked = enabled; })
       .catch((err) => setMsg(afterMsgEl, String(err), "err"));
     saveRecordingsEl.addEventListener("change", async () => {
+      const question =
+        "Turning this off also deletes the audio kept so far. Dictations that failed keep theirs, so you can retry them.";
+      if (!saveRecordingsEl.checked && !(await DF.confirm(question, "Turn off and delete"))) {
+        saveRecordingsEl.checked = true;
+        return;
+      }
       try {
         const enabled = await invoke("set_save_recordings", { enabled: saveRecordingsEl.checked });
-        saveRecordingsEl.checked = enabled;
         setMsg(
           afterMsgEl,
-          enabled ? "New dictations will keep their audio." : "New dictations won't keep their audio.",
+          enabled
+            ? "New dictations will keep their audio."
+            : "The saved audio is gone, and new dictations won't keep theirs.",
           "ok"
         );
       } catch (err) {
-        saveRecordingsEl.checked = !saveRecordingsEl.checked;
+        saveRecordingsEl.checked = await invoke("get_save_recordings");
         setMsg(afterMsgEl, String(err), "err");
       }
     });

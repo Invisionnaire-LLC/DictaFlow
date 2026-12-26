@@ -74,6 +74,13 @@ grep -q "whisper prewarm complete" "$LOG" || fail "the speech model did not load
 [[ -z "${KEEP_LOG:-}" ]] || cat "$LOG"
 
 wine taskkill /F /IM dictaflow.exe >/dev/null 2>&1 || true
-timeout -k 5 60 wine "$INSTALLED/uninstall.exe" /S _?="$(winepath -w "$INSTALLED")" || true
+rm "$DATA/models/"* # links to the model that all builds share
+echo '[]' | tee "$DATA/history.json" >"$DATA/models/stand-in.bin"
+cp "$INSTALLED/uninstall.exe" "$TEMP/"
+uninstall() { timeout -k 5 60 wine "$TEMP/uninstall.exe" /S "$@" _?="$(winepath -w "$INSTALLED")" || true; }
+uninstall
 [[ ! -f "$INSTALLED/dictaflow.exe" ]] || fail "the uninstaller left the app behind"
+[[ -f "$DATA/settings.json" && -f "$DATA/history.json" ]] || fail "the uninstaller deleted the user's data unasked"
+uninstall /DELETEAPPDATA
+[[ ! -e "$DATA" ]] || fail "the uninstaller left data behind: $(find "$DATA" -type f | head)"
 echo "SMOKE OK"

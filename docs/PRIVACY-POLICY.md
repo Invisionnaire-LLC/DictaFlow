@@ -8,12 +8,21 @@ Invisionnaire ("we", "us") built DictaFlow as a local-first dictation app for ma
 
 - **Local transcription (default):** Your voice is processed on your computer. Audio is not sent to our servers.
 - **Optional cloud transcription:** If you enable Groq or OpenAI in Settings, audio is sent to that provider using your API key. We do not receive that audio.
-- **Update checks:** The app asks our server whether there is a new version. You can turn this off.
+- **Optional AI cleanup:** Dictated text goes to Ollama or LM Studio on your computer. It leaves your computer only if you choose a model or server that runs somewhere else, and Settings tells you before you do.
+- **Downloads:** The speech model is downloaded once from Hugging Face. The app also asks our server whether there is a new version, which you can turn off.
 - **No account required:** DictaFlow does not require login to Invisionnaire or any third-party service for local use.
 
 ## Data stored on your device
 
-DictaFlow may store the following in `~/Library/Application Support/DictaFlow/`:
+DictaFlow keeps its data in one folder on your computer:
+
+| | Data | Log |
+|---|---|---|
+| macOS | `~/Library/Application Support/DictaFlow` | `~/Library/Logs/DictaFlow` |
+| Windows | `%LOCALAPPDATA%\DictaFlow` | `%LOCALAPPDATA%\DictaFlow\logs` |
+| Linux | `~/.local/share/DictaFlow` | `~/.local/share/DictaFlow/logs` |
+
+It may store the following:
 
 | Data | Purpose |
 |------|---------|
@@ -21,19 +30,32 @@ DictaFlow may store the following in `~/Library/Application Support/DictaFlow/`:
 | Whisper model (~1.5 GB) | Offline speech recognition |
 | Vocabulary | Words and corrections you add, and words learned from your fixes |
 | Dictation history | Past transcriptions (local search), up to the last 500 |
-| Recordings | Audio of dictations that failed to transcribe, kept so you can retry them, or of every dictation if you turn that on in Settings (`recordings/`). Deleted with the history entry |
+| Recordings | Audio of dictations that failed to transcribe, kept so you can retry them, or of every dictation if you turn that on in Settings (`recordings/`). Deleted with the history entry, or when you turn that off |
+| Log | Technical events that help find problems: when you dictated, for how long, with which microphone, and what went wrong. It doesn't include what you said or which app you were using. Only the newest part is kept, up to 1 MB |
 | Cloud API key | Stored when you use Groq/OpenAI: in the Keychain on macOS, in the app's settings file on Windows and Linux |
 
 We do not sync this data to Invisionnaire servers.
+
+### Deleting your data
+
+- **Clear all** in History deletes every dictation, its audio and the log.
+- **On Windows**, tick "Delete the application data" when you uninstall DictaFlow, and everything above is deleted with it.
+- **On macOS and Linux**, quit DictaFlow and delete the folders above. On macOS, a saved API key is in Keychain Access under `com.invisionnaire.dictaflow`.
 
 ## Microphone and accessibility
 
 DictaFlow requests:
 
-- **Microphone** — to record speech while you hold the dictation hotkey.
-- **Accessibility** — to paste transcribed text at your cursor, and to learn the words you fix afterwards (see below).
+- **Microphone** — to record speech while you dictate: for as long as you hold the hotkey or, after a quick tap, until you tap it again. A recording ends by itself after 60 seconds.
+- **Accessibility** (macOS) — to paste transcribed text at your cursor, to check that it arrived, and to learn the words you fix afterwards (see below).
 
 These permissions are used only for dictation functionality.
+
+## Clipboard
+
+When DictaFlow can't type a dictation straight into a text box, it copies it and pastes it for you. The copy is marked as private, which tells clipboard managers, clipboard history and clipboards shared between your devices, such as Apple's Universal Clipboard, to skip it.
+
+On a Mac, what you had copied before comes back as soon as DictaFlow sees that the text arrived. Otherwise the dictation stays on the clipboard, so you can paste it yourself, and is cleared after five minutes. On Linux with Wayland it stays there until you copy something else.
 
 ## Learning from your fixes
 
@@ -49,9 +71,20 @@ When you choose Groq or OpenAI transcription:
 - Your API key is stored locally (Keychain on macOS, the settings file on Windows and Linux).
 - Provider privacy policies apply: [Groq](https://groq.com/privacy-policy/), [OpenAI](https://openai.com/policies/privacy-policy/).
 
-## Optional Ollama cleanup
+## Optional AI cleanup
 
-If Ollama is installed and configured, dictated text may be sent to your local Ollama instance for cleanup. This stays on your machine unless you configure Ollama otherwise.
+If Ollama or LM Studio is running, dictated text is sent to it to be cleaned up. With the default setup, this stays on your computer. The text leaves your computer only if you choose:
+
+- an Ollama model that runs on Ollama's own servers ([Ollama's privacy policy](https://ollama.com/privacy)), or
+- an LM Studio server on another computer.
+
+Settings asks you before it uses either one, and shows a notice for as long as you do.
+
+## Downloading the speech model
+
+The first time it starts, DictaFlow downloads the Whisper speech model (about 1.5 GB) from [Hugging Face](https://huggingface.co/privacy). The request contains nothing about you or your dictations. As with any website, Hugging Face can see your IP address.
+
+On a Windows PC without Microsoft's WebView2, the installer downloads it from Microsoft.
 
 ## Checking for updates
 

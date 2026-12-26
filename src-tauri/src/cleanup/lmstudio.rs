@@ -66,6 +66,7 @@ fn to_models(resp: ModelsResponse) -> Vec<ModelInfo> {
     sorted_models(resp.data.into_iter().map(|m| ModelInfo {
         name: m.id,
         size: 0,
+        cloud: false,
     }))
 }
 
@@ -79,9 +80,10 @@ pub struct LmStudioCleaner {
 
 impl LmStudioCleaner {
     pub fn new(timeout: Duration, base_url: String, model: String) -> Self {
+        let base_url = normalize_base_url(&base_url);
         LmStudioCleaner {
-            client: http_client(timeout),
-            base_url: RwLock::new(normalize_base_url(&base_url)),
+            client: http_client(timeout, &base_url),
+            base_url: RwLock::new(base_url),
             model: RwLock::new(model.trim().to_string()),
         }
     }
@@ -148,9 +150,8 @@ impl Cleaner for LmStudioCleaner {
     }
 }
 
-/// Reject anything that isn't an `http(s)` URL before it's used as a request target.
-/// Guards against a crafted `settings.json` / future XSS pointing the cleanup POST
-/// (which carries the transcript) at an arbitrary or internal address.
+/// Reject anything that isn't an `http(s)` URL before it's used as a request target. The
+/// server may be on another computer: `leaves_computer` tells the user when it is.
 pub fn validate_base_url(url: &str) -> Result<()> {
     let trimmed = url.trim();
     if trimmed.is_empty() {

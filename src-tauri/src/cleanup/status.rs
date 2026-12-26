@@ -262,7 +262,7 @@ mod tests {
                 None => std::thread::sleep(Duration::from_secs(2)),
             }
         });
-        let client = crate::cleanup::http_client(Duration::from_millis(500));
+        let client = crate::cleanup::http_client(Duration::from_millis(500), &url);
         let err =
             crate::cleanup::post_json::<_, serde_json::Value>(&client, &url, &"hi", None, "test")
                 .unwrap_err();
@@ -280,10 +280,9 @@ mod tests {
         assert_eq!(explain_server(None).0, Failure::Slow);
 
         // Nothing listens on port 1.
-        let client = crate::cleanup::http_client(Duration::from_millis(500));
-        let err =
-            crate::cleanup::get_json::<serde_json::Value>(&client, "http://127.0.0.1:1/", "test")
-                .unwrap_err();
+        let url = "http://127.0.0.1:1/";
+        let client = crate::cleanup::http_client(Duration::from_millis(500), url);
+        let err = crate::cleanup::get_json::<serde_json::Value>(&client, url, "test").unwrap_err();
         let (failure, reason) = explain("Ollama", &err);
         assert_eq!(failure, Failure::Off);
         assert!(

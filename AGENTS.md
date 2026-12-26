@@ -19,8 +19,10 @@ Flujo de uso:
      Traducir solo funciona con Groq/OpenAI; con el modelo local actúa como auto.
 4. Se limpia el texto: primero reglas (`cleanup/rules.rs`), luego un LLM local de limpieza —
    **Ollama** (default, `gemma3:1b`) o **LM Studio**, seleccionable en Settings.
-5. Se **pega** el resultado en la app activa: insert por **Accessibility** (AXUIElement) con
-   fallback a **`Cmd+V` sintético** (`CGEvent`, `paste.rs`). Opción de **auto‑Enter** tras pegar.
+5. Se **pega** el resultado donde empezó el dictado: insert por **Accessibility** (AXUIElement) con
+   fallback a **`Cmd+V` sintético** (`CGEvent`, `paste.rs`). En Windows y Linux, si ya hay otra
+   ventana al frente, solo se copia. Opción de **auto‑Enter** tras pegar, solo si la misma app o
+   ventana sigue al frente.
 
 Es un **menu-bar agent**: `LSUIElement = true`, no aparece en el Dock. La versión está en `tauri.conf.json`.
 
@@ -43,7 +45,8 @@ dist/                    UI del WebView (HTML + JS plano en archivos aparte, sin
   history.html/.js       Historial de dictados + edición/aprendizaje
   about.html/.js         About + logo Invisionnaire
   update.html/.js        Ventana de actualización (novedades, instalar, progreso, errores)
-  common.js              Helpers compartidos (espera de Tauri, setMsg, displayHotkey, escapeHtml)
+  common.js              Helpers compartidos (espera de Tauri, setMsg, confirm, displayHotkey, escapeHtml).
+                         Usa `DF.confirm`: el `confirm()` del navegador no se muestra en macOS y siempre dice que no
 src-tauri/
   src/
     main.rs              Entry point, tray, HUD, comandos Tauri (invoke_handler)
@@ -66,12 +69,14 @@ src-tauri/
       lmstudio.rs        Cliente LM Studio: /v1/chat/completions y /v1/models
     settings.rs          Persistencia de settings (JSON, cache en memoria) + LanguageMode
     history.rs           Historial de dictados (history.json, máx. 500)
+    log_file.rs          El log (app.log): máx. 1 MB, solo lo lee el usuario. Nunca registres texto dictado ni apps
     fs_util.rs           Carpeta de datos, escritura atómica, file lock, backup de JSON corrupto
     updater.rs           Actualizaciones (solo macOS): buscar, ofrecer, descargar, instalar y reabrir
     login_item.rs        LaunchAgent para "abrir al login" (macOS)
     state.rs             Estado compartido de la app
   tauri.conf.json            Config Tauri/bundle (Developer ID). identifier = com.invisionnaire.dictaflow
   tauri.appstore.conf.json   Variante MAS (sandbox) — NO se usa para distribuir; ver SECURITY.md
+  windows/hooks.nsh      El desinstalador de Windows borra los datos si el usuario marca la casilla
   Entitlements.plist / Entitlements.appstore.plist
   Info.plist
 scripts/                 Firma Developer ID + notarización + release App Store
@@ -92,7 +97,8 @@ DECISIONS.md             Por qué la app funciona así; leer antes de cambiar un
 - Vocabulario/diccionario: `get_vocabulary`, `set_vocabulary`, `list_dictionary`,
   `add_dictionary_entry`, `delete_dictionary_entry`, `get_learn_words`, `set_learn_words`,
   `list_learned`, `delete_learned`, `undo_learned` (macOS, botón Undo de la pastilla)
-- Cleanup: `get_cleanup_config`, `get_cleanup_status`, `list_cleanup_models`, `set_cleanup_model`, `set_cleanup_backend`
+- Cleanup: `get_cleanup_config`, `get_cleanup_status`, `get_cleanup_warning` (si el texto saldría de esta
+  computadora), `list_cleanup_models`, `set_cleanup_model`, `set_cleanup_backend`
 - HUD/UX: `get_hud_style`, `set_hud_style`, `get_live_transcript`, `set_live_transcript`,
   `get_hud_always_on_top`, `set_hud_always_on_top`, `reset_hud_position`, `get_auto_submit`, `set_auto_submit`,
   `get_save_recordings`, `set_save_recordings`

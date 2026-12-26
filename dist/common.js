@@ -41,11 +41,45 @@ window.DF = (() => {
     return parts.join(" + ");
   }
 
-  /** Show a status line; `kind` is "", "ok", or "err". */
+  /** Show a status line; `kind` is "", "ok", "warn", or "err". */
   function setMsg(el, text = "", kind = "") {
     el.textContent = text;
     el.className = kind ? `msg ${kind}` : "msg";
   }
 
-  return { PLATFORM, tauri, escapeHtml, displayHotkey, setMsg };
+  /**
+   * Ask before doing something; resolves to whether the user agreed. The built-in
+   * `confirm()` never shows on a Mac, where it always answers no.
+   */
+  function confirm(text, action) {
+    const dialog = document.createElement("dialog");
+    dialog.setAttribute("aria-label", text);
+    dialog.style.cssText =
+      "max-width: 340px; padding: 18px; background: #2a2a31; color: #ececf0; " +
+      "border: 1px solid #4a4a52; border-radius: 10px; font-size: 13px; line-height: 1.45";
+    const question = document.createElement("p");
+    question.textContent = text;
+    question.style.margin = "0 0 16px";
+    const buttons = document.createElement("div");
+    buttons.style.cssText = "display: flex; justify-content: flex-end; gap: 8px";
+    for (const [label, answer] of [["Cancel", ""], [action, "yes"]]) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = label;
+      button.addEventListener("click", () => dialog.close(answer));
+      buttons.append(button);
+    }
+    dialog.append(question, buttons);
+    document.body.append(dialog);
+    dialog.showModal();
+    return new Promise((resolve) => {
+      // Esc closes it too, without an answer.
+      dialog.addEventListener("close", () => {
+        dialog.remove();
+        resolve(dialog.returnValue === "yes");
+      });
+    });
+  }
+
+  return { PLATFORM, tauri, escapeHtml, displayHotkey, setMsg, confirm };
 })();

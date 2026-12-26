@@ -27,8 +27,11 @@ you choose a cloud backend in Settings.
 - **Or tap to toggle.** A quick tap starts recording and the next tap stops
   it, for longer thoughts.
 - **It pastes where you were.** DictaFlow remembers which app was in front
-  when you started and pastes there, even if you clicked away.
-- **Auto-send** (optional) presses Enter right after pasting, for chat apps.
+  when you started and pastes there, even if you clicked away. On Windows and
+  Linux, if another window is in front by then, it copies the text instead and
+  says so.
+- **Auto-send** (optional) presses Enter right after pasting, for chat apps. It
+  doesn't when the text didn't go in or another app is in front.
 
 ### A small HUD that shows what's happening
 
@@ -113,11 +116,15 @@ Paste at the cursor ──▶ saved to History
   actually landed, and only then puts your old clipboard back. Terminals
   always get plain ⌘V, since they can't be checked and anything else would
   paste twice.
+- **The clipboard stays private.** Dictations are marked so that clipboard
+  managers and your other devices skip them, and one that's left there for you
+  to paste is cleared after five minutes.
 - **One dictation** can be up to 60 seconds long; at 60 seconds it finishes
   on its own and pastes what you said.
 - **No account, no analytics, no tracking.** The only network calls are the
-  model download, the check for new versions (which you can turn off) and the
-  cloud backend, if you turn it on. See the
+  model download from Hugging Face, the check for new versions (which you can
+  turn off) and the online services you choose: Groq or OpenAI, or AI cleanup
+  that runs on another computer. Settings asks before it uses that. See the
   [privacy policy](docs/PRIVACY-POLICY.md).
 
 ### Updates
@@ -230,13 +237,18 @@ Everything is in one folder: settings, history, your vocabulary and
 corrections, the Whisper model, and any recordings. Audio is kept only for
 dictations that failed, so you can retry them from History, unless you turn on
 **Keep the audio of every dictation** in Settings. It's deleted along with its
-History entry.
+History entry, or when you turn that off. The log never has your text in it and
+stays under 1 MB.
 
 | | Data | Log |
 |---|---|---|
 | macOS | `~/Library/Application Support/DictaFlow` | `~/Library/Logs/DictaFlow/app.log` |
 | Windows | `%LOCALAPPDATA%\DictaFlow` | `%LOCALAPPDATA%\DictaFlow\logs\app.log` |
 | Linux | `~/.local/share/DictaFlow` | `~/.local/share/DictaFlow/logs/app.log` |
+
+**Clear all** in History deletes every dictation, its audio and the log. To
+delete everything when you uninstall, tick **Delete the application data** on
+Windows, or delete the folders above on a Mac or Linux.
 
 ## Development
 

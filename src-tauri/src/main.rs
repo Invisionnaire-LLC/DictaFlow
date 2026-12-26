@@ -10,6 +10,7 @@ mod fs_util;
 mod history;
 mod hud_cursor;
 mod learn;
+mod log_file;
 mod login_item;
 mod main_thread;
 mod paste;
@@ -93,8 +94,8 @@ pub struct AppContext {
     pub(crate) hotkey_press_at: Mutex<Option<Instant>>,
     /// Ignore the release that follows a toggle-stop press.
     pub(crate) ignore_hotkey_release: Mutex<bool>,
-    /// App that was frontmost when dictation started (where paste should land).
-    pub(crate) paste_target_pid: Mutex<Option<i32>>,
+    /// The app or window in front when the dictation started, where the paste should land.
+    pub(crate) paste_target: Mutex<paste::Target>,
     /// Stops the cursor-follow HUD polling thread.
     hud_follow_cancel: Mutex<Option<Arc<AtomicBool>>>,
 }
@@ -344,12 +345,22 @@ fn spawn_control_socket(_app: AppHandle) {
     }
 }
 
-/// Delete recordings that no History entry points to, in the background.
+/// Delete the audio that nothing needs any more, in the background.
 fn spawn_recordings_cleanup() {
-    thread::spawn(|| match history::remove_orphan_recordings() {
-        Ok(0) => {}
-        Ok(n) => tracing::info!("removed {n} recordings with no history entry"),
-        Err(e) => tracing::warn!("recordings cleanup skipped: {:?}", e),
+    thread::spawn(|| {
+        // Older versions kept the audio of every dictation without asking.
+        if !settings::Settings::load().save_recordings && !settings::were_reset() {
+            match history::remove_finished_recordings() {
+                Ok(0) => {}
+                Ok(n) => tracing::info!("removed {n} recordings of finished dictations"),
+                Err(e) => tracing::warn!("finished recordings kept: {:?}", e),
+            }
+        }
+        match history::remove_orphan_recordings() {
+            Ok(0) => {}
+            Ok(n) => tracing::info!("removed {n} recordings with no history entry"),
+            Err(e) => tracing::warn!("recordings cleanup skipped: {:?}", e),
+        }
     });
 }
 
@@ -368,32 +379,7 @@ fn main() {
         }
     };
 
-    // ~/Library/Logs/DictaFlow on macOS (where Console.app looks); the app dir elsewhere.
-    let log_dir = if cfg!(target_os = "macos") {
-        dirs::home_dir().map(|h| h.join("Library/Logs/DictaFlow"))
-    } else {
-        fs_util::app_dir().map(|d| d.join("logs"))
-    };
-    let log_file = log_dir.and_then(|dir| {
-        std::fs::create_dir_all(&dir).ok()?;
-        std::fs::OpenOptions::new()
-            .append(true)
-            .create(true)
-            .open(dir.join("app.log"))
-            .ok()
-    });
-
-    let env_filter = tracing_subscriber::EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info,dictaflow=debug"));
-
-    match log_file {
-        Some(file) => tracing_subscriber::fmt()
-            .with_env_filter(env_filter)
-            .with_writer(std::sync::Mutex::new(file))
-            .with_ansi(false)
-            .init(),
-        None => tracing_subscriber::fmt().with_env_filter(env_filter).init(),
-    }
+    log_file::init();
 
     tauri::Builder::default()
         .plugin(
@@ -413,6 +399,7 @@ fn main() {
             set_hotkey,
             get_cleanup_config,
             get_cleanup_status,
+            get_cleanup_warning,
             list_cleanup_models,
             set_cleanup_model,
             set_cleanup_backend,
@@ -521,7 +508,7 @@ fn main() {
                 preview: Mutex::new(None),
                 hotkey_press_at: Mutex::new(None),
                 ignore_hotkey_release: Mutex::new(false),
-                paste_target_pid: Mutex::new(None),
+                paste_target: Mutex::new(None),
                 hud_follow_cancel: Mutex::new(None),
             };
             app.manage(ctx);
@@ -1694,7 +1681,11 @@ async fn delete_history_entry(id: String) -> Result<bool, String> {
 
 #[tauri::command]
 async fn clear_history() -> Result<(), String> {
-    blocking(|| history::clear_all().map_err(|e| e.to_string())).await?
+    blocking(|| {
+        history::clear_all().map_err(|e| e.to_string())?;
+        log_file::clear().map_err(|e| format!("could not clear the log: {e}"))
+    })
+    .await?
 }
 
 #[tauri::command]
@@ -1892,6 +1883,25 @@ async fn get_cleanup_config(app: AppHandle) -> Result<CleanupConfig, String> {
 #[tauri::command]
 fn get_cleanup_status(app: AppHandle) -> cleanup::CleanupStatus {
     app.state::<AppContext>().cleaner.status()
+}
+
+/// What to tell the user when a cleanup choice sends dictations away from this computer.
+/// Anything left out is taken from the saved settings.
+#[tauri::command]
+async fn get_cleanup_warning(
+    backend: String,
+    base_url: Option<String>,
+    model: Option<String>,
+) -> Result<Option<String>, String> {
+    blocking(move || {
+        let saved = settings::Settings::load();
+        let base_url = base_url
+            .filter(|url| !url.trim().is_empty())
+            .unwrap_or_else(|| saved.lmstudio_base_url_or_default());
+        let model = model.unwrap_or_else(|| saved.ollama_model_or_default());
+        cleanup::leaves_computer(&backend, &base_url, &model)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -2171,12 +2181,20 @@ fn get_save_recordings() -> bool {
     settings::Settings::load().save_recordings
 }
 
+/// Turning it off also deletes the audio kept so far. Settings asks before it does that.
 #[tauri::command]
-fn set_save_recordings(enabled: bool) -> Result<bool, String> {
-    settings::Settings::update(|s| s.save_recordings = enabled)
-        .map_err(|e| format!("could not save the recordings setting: {}", e))?;
-    tracing::info!("keep recordings set to {}", enabled);
-    Ok(enabled)
+async fn set_save_recordings(enabled: bool) -> Result<bool, String> {
+    blocking(move || {
+        settings::Settings::update(|s| s.save_recordings = enabled)
+            .map_err(|e| format!("could not save the recordings setting: {}", e))?;
+        tracing::info!("keep recordings set to {}", enabled);
+        if !enabled {
+            history::remove_finished_recordings()
+                .map_err(|e| format!("could not delete the saved audio: {}", e))?;
+        }
+        Ok(enabled)
+    })
+    .await?
 }
 
 #[tauri::command]

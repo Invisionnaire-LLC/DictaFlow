@@ -129,14 +129,37 @@ shortcut. On Wayland/niri the `arboard` + `enigo` path can write to a different 
 or fail to synthesize `Ctrl+V`. When `WAYLAND_DISPLAY` is present, DictaFlow now tries:
 
 ```bash
-wl-copy <transcript>
+wl-copy --sensitive   # reads the transcript from stdin
 wtype -M ctrl -k v -m ctrl
 ```
+
+`--sensitive` tells clipboard managers to skip the transcript. Older versions of `wl-copy`
+don't have it, and DictaFlow then runs it without. The transcript stays on the Wayland
+clipboard until you copy something else; on X11 it is cleared after five minutes.
 
 If the log contains `paste via wl-copy+wtype`, the Wayland paste path was used.
 
 If paste still does not appear in the target app, confirm that the target app is focused and
 that niri allows virtual-keyboard input for `wtype` in your environment.
+
+## Pasting Where You Started
+
+DictaFlow remembers which window was in front when a dictation started. If another one is in
+front when the text is ready, the text is only copied and the pill says `Copied – Ctrl+V`.
+Auto-send presses Enter only while that first window is still in front.
+
+On X11 the window manager says which window that is. Wayland has no common way to ask, so
+DictaFlow runs the compositor's own command:
+
+| Compositor | Command | Needs the variable |
+| --- | --- | --- |
+| niri | `niri msg --json focused-window` | `NIRI_SOCKET` |
+| Sway | `swaymsg --raw -t get_tree` | `SWAYSOCK` |
+| Hyprland | `hyprctl -j activewindow` | `HYPRLAND_INSTANCE_SIGNATURE` |
+
+The compositor sets the variable for apps started in its session. On other Wayland desktops
+DictaFlow only recognizes X11 apps. With any other window it pastes into the one in front and
+never presses Enter.
 
 ## Groq / OpenAI Cloud Transcription
 

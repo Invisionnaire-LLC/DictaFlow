@@ -101,10 +101,29 @@ used. Losing the polish is better than losing words. *By: Adrian, as part of the
 and the pill says "AI cleanup off" once, until it works again. A single slow or rejected reply only
 shows in Settings. *By: default.*
 
+**Dictations never reach a local AI through a web proxy**, and redirects aren't followed. On a Mac, a
+proxy got text meant for the same computer even when it was told to skip local addresses. *By: Adrian,
+as part of the security check.*
+
+**Settings asks before cleanup sends dictations to another computer or to Ollama's servers**, and says
+so for as long as it does. It still allows both, encrypted or not, because many people run their
+models on another machine at home. *By: Adrian asked for the warning; allowing both by default.*
+
 ### Recordings and data
 
 **Voice recordings are off by default.** Audio is kept only for failed dictations, so they can be
 retried from History. Settings can keep all of it. *By: Adrian, as part of the P0 fixes.*
+
+**Turning that off deletes the audio kept so far**, after asking. Audio left by older versions, which
+kept all of it, is deleted when the app starts. That is skipped if the settings file was ever damaged,
+because "off" may then not be what the user chose. *By: default, from the security check.*
+
+**"Clear all" also empties the log**, and so does "Delete the application data" in the Windows
+uninstaller, along with everything else. An ordinary uninstall keeps the user's data. *By: Adrian, as
+part of the security check.*
+
+**The log never says what was dictated or into which app**, and stays under 1 MB. That is a few weeks,
+enough to find a problem. *By: Adrian, as part of the security check; the size by default.*
 
 **Data files are readable only by the user**, and a damaged file is backed up before it is replaced.
 A file that can't be read is never overwritten. *By: default.*
@@ -114,9 +133,27 @@ A file that can't be read is never overwritten. *By: default.*
 **If the hotkey can't be registered, the app still opens.** It keeps the saved hotkey and opens
 Settings with an explanation, instead of picking another one. *By: default.*
 
+**A dictation is only pasted where it started.** On a Mac that is the app, which is brought back to
+the front. On Windows and Linux it is the window, and if another one is in front by then, the text is
+copied and the pill says so: Windows doesn't let an app bring back another app's window, and Wayland
+has no way to. *By: Adrian, as part of the security check; how it works by default, 2026-12-26.*
+
+**Auto-send presses Enter only if the paste didn't fail and the same app or window is still in
+front.** Otherwise the pill says "Not sent". Most apps never confirm a paste, so an unconfirmed one
+still counts. On Wayland desktops that don't tell which window is in front, Enter is never pressed.
+*By: Adrian, as part of the security check; how it works by default, 2026-12-26.*
+
 **The old clipboard comes back only after a confirmed paste**, with images, files and formatting.
 Otherwise the transcript stays there to paste by hand. Anything copied during the paste is kept.
 Over 256 MB or 2 seconds, only the text is saved. *By: default.*
+
+**Dictations on the clipboard are marked as private and stay on this computer.** Clipboard managers and
+the user's other devices skip them, so they can't be pasted on an iPhone. Text copied with a button in
+History is an ordinary copy. *By: Adrian, as part of the security check.*
+
+**A dictation left on the clipboard is cleared after five minutes**, unless something else was copied.
+It is still in History. On Wayland it stays, because checking the clipboard there can take the focus
+away from the user's window. *By: default, from the security check.*
 
 **On macOS the app exits without running C++ cleanup.** Whisper's cleanup crashes if a model is
 loaded, and macOS frees the memory anyway. *By: default.*

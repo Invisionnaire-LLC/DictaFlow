@@ -142,7 +142,8 @@ pub fn complete_retry(
     Ok(updated)
 }
 
-/// Delete every entry and every recording, including recordings no entry points to.
+/// Delete every entry and every recording, including recordings no entry points to, and
+/// the damaged history files that were set aside.
 pub fn clear_all() -> Result<()> {
     with_locked_history(|entries| {
         for entry in entries.drain(..) {
@@ -151,7 +152,28 @@ pub fn clear_all() -> Result<()> {
         for path in recording_files() {
             remove_audio_file(path.to_str());
         }
+        if let Some(path) = history_path() {
+            for backup in crate::fs_util::corrupt_backups(&path, "history") {
+                fs::remove_file(&backup).with_context(|| format!("delete {}", backup.display()))?;
+            }
+        }
         Ok(((), true))
+    })
+}
+
+/// Delete the audio of dictations that were transcribed. Failed ones keep theirs, so they
+/// can still be retried.
+pub fn remove_finished_recordings() -> Result<usize> {
+    with_locked_history(|entries| {
+        let finished: Vec<String> = entries
+            .iter_mut()
+            .filter(|e| e.error.is_none())
+            .filter_map(|e| e.audio_path.take())
+            .collect();
+        for path in &finished {
+            remove_audio_file(Some(path));
+        }
+        Ok((finished.len(), !finished.is_empty()))
     })
 }
 
@@ -195,17 +217,9 @@ pub fn recordings_dir() -> Option<PathBuf> {
 
 /// The recordings this app wrote (`rec-*.wav`); anything else there is left alone.
 fn recording_files() -> Vec<PathBuf> {
-    let Some(files) = recordings_dir().and_then(|dir| fs::read_dir(dir).ok()) else {
-        return Vec::new();
-    };
-    files
-        .filter_map(|file| Some(file.ok()?.path()))
-        .filter(|path| {
-            path.file_name()
-                .and_then(OsStr::to_str)
-                .is_some_and(|name| name.starts_with("rec-") && name.ends_with(".wav"))
-        })
-        .collect()
+    recordings_dir()
+        .map(|dir| crate::fs_util::files_named(&dir, "rec-", ".wav"))
+        .unwrap_or_default()
 }
 
 fn with_locked_history<F, T>(mut f: F) -> Result<T>
@@ -345,6 +359,40 @@ mod tests {
             assert!(load_all().unwrap().is_empty());
             assert!(!Path::new(&linked).exists() && !Path::new(&orphan).exists());
             assert!(Path::new(&other).exists());
+        });
+    }
+
+    #[test]
+    fn clear_all_removes_damaged_history_files() {
+        with_temp_history("clear-damaged", || {
+            let path = history_path().unwrap();
+            fs::write(&path, "not json, but it has my words in it").unwrap();
+            append("hi", "Hi.", 1.0, None, None).unwrap();
+            assert_eq!(crate::fs_util::corrupt_backups(&path, "history").len(), 1);
+            clear_all().unwrap();
+            assert!(crate::fs_util::corrupt_backups(&path, "history").is_empty());
+            assert!(load_all().unwrap().is_empty());
+        });
+    }
+
+    #[test]
+    fn finished_recordings_go_but_failed_ones_can_still_be_retried() {
+        with_temp_history("finished", || {
+            let done = recording("rec-1.wav", 0);
+            let failed = recording("rec-2.wav", 0);
+            append("hi", "Hi.", 1.0, Some(done.clone()), None).unwrap();
+            append("", "", 1.0, Some(failed.clone()), Some("offline".into())).unwrap();
+            append("no audio", "No audio.", 1.0, None, None).unwrap();
+
+            assert_eq!(remove_finished_recordings().unwrap(), 1);
+            assert!(!Path::new(&done).exists());
+            assert!(Path::new(&failed).exists());
+            let entries = load_all().unwrap();
+            let texts: Vec<&str> = entries.iter().map(|e| e.cleaned.as_str()).collect();
+            assert_eq!(texts, ["No audio.", "", "Hi."]);
+            let audio: Vec<_> = entries.iter().map(|e| e.audio_path.clone()).collect();
+            assert_eq!(audio, [None, Some(failed), None]);
+            assert_eq!(remove_finished_recordings().unwrap(), 0);
         });
     }
 

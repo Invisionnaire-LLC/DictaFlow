@@ -456,7 +456,7 @@ mod watching {
             let over = misses >= MAX_MISSES
                 || started.elapsed() > WATCH_FOR
                 || WATCH.load(Ordering::SeqCst) != id
-                || autoreleasepool(paste::capture_frontmost_pid) != Some(pid);
+                || autoreleasepool(paste::target_in_front) != Some(pid);
             if changed_at.is_some_and(|at| over || at.elapsed() > SETTLED) {
                 changed_at = None;
                 let now = fixes(&before, &latest, &dictated, |w| ordinary_words(app, w));

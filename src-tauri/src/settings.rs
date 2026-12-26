@@ -262,6 +262,13 @@ fn settings_path() -> Option<PathBuf> {
     Some(crate::fs_util::app_dir()?.join("settings.json"))
 }
 
+/// Whether a damaged settings file was ever replaced. Every choice went back to its default
+/// then, so the defaults may not be what the user wants.
+pub fn were_reset() -> bool {
+    settings_path()
+        .is_some_and(|path| !crate::fs_util::corrupt_backups(&path, "settings").is_empty())
+}
+
 /// Read a plaintext API key from settings.json (macOS: legacy, pre-Keychain;
 /// other platforms: where the key lives).
 pub fn legacy_transcription_api_key() -> Option<String> {
@@ -382,6 +389,7 @@ mod tests {
         assert!(read_settings_file(&path).is_ok());
         assert!(!path.exists());
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        assert_eq!(crate::fs_util::corrupt_backups(&path, "settings").len(), 1);
     }
 
     #[test]

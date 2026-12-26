@@ -11,6 +11,7 @@ use parking_lot::Mutex;
 use tauri::{AppHandle, Manager};
 
 use crate::audio::{self, PcmBuffer, Recording, MAX_DURATION_SECS, MIN_DURATION_SECS};
+use crate::paste::PasteOutcome;
 use crate::state::AppState;
 use crate::{
     asr, compact_hud, emit_cleanup_status, emit_hud, expand_hud, history, hud_notice,
@@ -28,6 +29,12 @@ const PARTIAL_PREVIEW_CHARS: usize = 96;
 const HOTKEY_HOLD_RELEASE_MS: u64 = 250;
 /// Shorter recordings with no speech are accidental taps, dropped without a message.
 const NO_SPEECH_NOTICE_SECS: f32 = 1.0;
+/// The dictation wasn't pasted; it waits on the clipboard.
+const COPIED_NOTICE: &str = if cfg!(target_os = "macos") {
+    "Copied – ⌘V"
+} else {
+    "Copied – Ctrl+V"
+};
 
 /// The live preview of one recording. Each recording gets a new one, so nothing
 /// carries over to the next.
@@ -62,7 +69,7 @@ pub(crate) fn handle_press(app: AppHandle) {
     crate::learn::stop_watching();
     *ctx.hotkey_press_at.lock() = Some(Instant::now());
     *ctx.ignore_hotkey_release.lock() = false;
-    *ctx.paste_target_pid.lock() = paste::capture_frontmost_pid();
+    *ctx.paste_target.lock() = paste::target_in_front();
 
     let app_fail = app.clone();
     let on_fail = move || {
@@ -190,38 +197,35 @@ fn finish_recording(app: AppHandle) {
             tracing::error!(
                 "accessibility permission missing; text copied to clipboard, paste skipped"
             );
-            let _ = paste::copy_only(&app_clone, &cleaned);
-            hud_notice(&app_clone, "Copied – ⌘V");
+            let _ = paste::copy_dictation(&app_clone, &cleaned);
+            hud_notice(&app_clone, COPIED_NOTICE);
             set_state(&app_clone, AppState::Error);
             reset_to_idle_soon(app_clone.clone());
             return;
         }
 
-        let target_pid = app_clone
-            .try_state::<AppContext>()
-            .map(|ctx| *ctx.paste_target_pid.lock())
-            .unwrap_or(None);
+        let target = ctx.paste_target.lock().take();
+        let outcome = match paste::paste(&app_clone, &cleaned, target) {
+            Ok(outcome) => outcome,
+            Err(e) => {
+                tracing::error!("paste: {:?}", e);
+                set_state(&app_clone, AppState::Error);
+                reset_to_idle_soon(app_clone.clone());
+                return;
+            }
+        };
 
-        if let Err(e) = paste::paste(&app_clone, &cleaned, target_pid) {
-            tracing::error!("paste: {:?}", e);
-            set_state(&app_clone, AppState::Error);
-            reset_to_idle_soon(app_clone.clone());
-            return;
-        }
-
-        if settings::Settings::load().auto_submit {
-            // Submit immediately (chat-style).
-            thread::sleep(Duration::from_millis(120));
-            if let Err(e) = paste::press_enter(&app_clone) {
-                tracing::warn!("auto-submit enter failed: {:?}", e);
+        let mut notice = None;
+        if outcome == PasteOutcome::Copied {
+            tracing::info!("not where the dictation started any more; copied instead of pasted");
+            notice = Some(COPIED_NOTICE);
+        } else if settings::Settings::load().auto_submit {
+            if !auto_send(&app_clone, outcome, target) {
+                notice = Some("Not sent");
             }
         } else {
             #[cfg(target_os = "macos")]
-            crate::learn::watch(&app_clone, &cleaned, target_pid);
-        }
-
-        if let Some(ctx) = app_clone.try_state::<AppContext>() {
-            *ctx.paste_target_pid.lock() = None;
+            crate::learn::watch(&app_clone, &cleaned, target);
         }
 
         tracing::info!(
@@ -229,11 +233,27 @@ fn finish_recording(app: AppHandle) {
             text.len(),
             cleaned.len()
         );
-        if ctx.cleaner.take_off_notice() {
-            hud_notice(&app_clone, "AI cleanup off");
+        if notice.is_none() && ctx.cleaner.take_off_notice() {
+            notice = Some("AI cleanup off");
+        }
+        if let Some(notice) = notice {
+            hud_notice(&app_clone, notice);
         }
         set_state(&app_clone, AppState::Idle);
     });
+}
+
+/// Press Enter after pasting, as chat apps expect. Not if the paste failed: that could
+/// send a half-written message or answer a question on screen. Returns whether it did.
+fn auto_send(app: &AppHandle, outcome: PasteOutcome, target: paste::Target) -> bool {
+    if outcome == PasteOutcome::Failed {
+        return false;
+    }
+    thread::sleep(Duration::from_millis(120));
+    paste::press_enter(app, target).unwrap_or_else(|e| {
+        tracing::warn!("auto-submit enter failed: {:?}", e);
+        false
+    })
 }
 
 /// End a dictation in which nothing was said. The logged level shows whether the
