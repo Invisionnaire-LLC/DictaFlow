@@ -8,6 +8,57 @@ work and hasn't been reviewed yet, so it's the easiest kind to change.
 
 ## 2026-12-24
 
+### Updates and releases
+
+**DictaFlow updates itself the way CodeForge does.** Installed apps read a small file on our own
+storage server and offer what they find there. *By: Adrian.*
+
+**It asks first.** Checking is automatic and can be turned off, but nothing is downloaded or installed
+until the user clicks. The offer waits for a dictation to finish and never takes focus, because the
+next dictation would otherwise be pasted into the wrong window. *By: default.*
+
+**Updates are for Macs only for now.** Windows and Linux builds don't check, because nobody has tested
+them yet, and the Windows build needs a Windows machine. *By: default.*
+
+**Every update is signed with DictaFlow's own key**, kept outside the repository. An app refuses any
+file that key didn't sign. If the key is lost, installed apps can't be updated any more and people have
+to download the app again. *By: default.*
+
+**GitHub gets the notes and a download link, not the files.** Those stay on our storage server, and
+nothing is built on GitHub. *By: Adrian, from the release setup guide.*
+
+### Learned words
+
+**DictaFlow learns when the user fixes a word**, like Wispr Flow: automatically, with Undo in the pill,
+and on by default. Only the word pair is saved, on this computer. *By: Adrian, from a proposal.*
+
+**The first fix is a hint, the second a replacement.** One fix adds the word to Whisper's hints. The
+same fix again replaces the word from then on, unless the misheard word is a normal one like "cloud",
+which would break other sentences. *By: Adrian, from a proposal.*
+
+**Only names and terms are learned**, not grammar, rewrites or likely typos. The spell checker in
+macOS (English and Spanish) tells which words are normal. When in doubt, nothing is learned. *By:
+default.*
+
+**At most 50 learned words are kept**, and about 300 characters of them are used as hints, newest
+first. Too many hints make Whisper less accurate. *By: default.*
+
+**It looks at the text box instead of watching the keyboard.** It reads the box every 0.4 seconds for
+up to a minute. Once the text is gone, as after sending, the last look counts. *By: default.*
+
+### The pill
+
+**Its position is set in points, not pixels.** With monitors of different scales, pixels were converted
+with the scale of the monitor the pill was still on, so it stayed there. *By: default.*
+
+### Cleanup rules
+
+**Only small words are treated as stutters** ("the the", "de de"). Other repeats are usually meant, as
+in "very very good" or "had had". *By: default.*
+
+**A spoken command inside a sentence stays as words.** After "the" or "a", or before "of", it isn't a
+command: "the new line of shoes", "came to a full stop". *By: default.*
+
 ### Speech and live preview
 
 **Previews use a shorter Whisper window (512, not 256).** 512 makes a preview pass much faster with
@@ -82,7 +133,8 @@ tray and web view code. Library updates must work with the pinned Rust version:
 **On Windows the pill can't take focus.** From Tauri 2.13, showing it would otherwise pull focus from
 the app being dictated into. *By: default.*
 
-**The installer deletes its build copy of the app** after installing, so Spotlight shows only one.
+**The installer leaves only one DictaFlow on the Mac.** It deletes its build copy, and keeps the
+previous version as a single zip in `src-tauri/target`, because macOS lists any second `.app`.
 *By: Adrian.*
 
 **Signing keys are imported for named tools only**, never with `-A`, which lets every app use them.

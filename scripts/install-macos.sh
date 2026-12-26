@@ -6,6 +6,8 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SRC="$ROOT/src-tauri/target/release/bundle/macos/DictaFlow.app"
 DST="/Applications/DictaFlow.app"
+# A zip outside /Applications, because macOS lists a copied .app as a second DictaFlow.
+BACKUP="$ROOT/src-tauri/target/DictaFlow-previous.zip"
 LSREG="/System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/LaunchServices.framework/Versions/A/Support/lsregister"
 
 # shellcheck source=signing-common.sh
@@ -49,9 +51,9 @@ echo
 
 echo "== Install to /Applications =="
 if [[ -d "$DST" ]]; then
-  backup="$DST.backup-$(date +%Y%m%d-%H%M%S)"
-  echo "Backing up current app to $backup"
-  cp -R "$DST" "$backup"
+  echo "Backing up current app to $BACKUP"
+  rm -f "$BACKUP"
+  ditto -c -k --keepParent "$DST" "$BACKUP"
 fi
 
 osascript -e 'tell application "DictaFlow" to quit' 2>/dev/null || true
@@ -93,10 +95,7 @@ else
   echo "For rebuild-proof grants: ./scripts/setup-developer-id.sh"
 fi
 
-# Keep the three most recent backups; remove older ones.
-if ls /Applications/DictaFlow.app.backup-* >/dev/null 2>&1; then
-  ls -dt /Applications/DictaFlow.app.backup-* | tail -n +4 | while read -r old; do
-    echo "Removing old backup: $old"
-    rm -rf "$old"
-  done
+if [[ -f "$BACKUP" ]]; then
+  echo "To go back to the previous version, quit DictaFlow and run:"
+  echo "  rm -rf \"$DST\" && ditto -x -k \"$BACKUP\" /Applications"
 fi

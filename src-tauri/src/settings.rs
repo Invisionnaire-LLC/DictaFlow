@@ -144,6 +144,12 @@ pub struct Settings {
     pub save_recordings: bool,
     #[serde(default)]
     pub launch_at_login: bool,
+    /// Look for a newer DictaFlow from time to time (macOS). None = yes.
+    #[serde(default)]
+    pub check_for_updates: Option<bool>,
+    /// Learn words the user fixes after a dictation. None = yes.
+    #[serde(default)]
+    pub learn_words: Option<bool>,
 }
 
 /// In-memory source of truth for settings reads. The app is single-instance (see the
@@ -160,6 +166,10 @@ fn load_from_disk() -> Settings {
 }
 
 impl Settings {
+    pub fn learns_words(&self) -> bool {
+        self.learn_words.unwrap_or(true)
+    }
+
     /// The local model can't translate; it returns the original language instead.
     pub fn can_translate(&self) -> bool {
         let backend = self.transcription_backend.as_deref().unwrap_or("local");
@@ -174,6 +184,11 @@ impl Settings {
             LanguageMode::TranslateEnglish if !self.can_translate() => LanguageMode::Auto,
             mode => mode,
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn checks_for_updates(&self) -> bool {
+        self.check_for_updates.unwrap_or(true)
     }
 
     /// Cheap clone of the cached settings (no disk read).

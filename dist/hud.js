@@ -32,9 +32,9 @@
     }
 
     // 2500 ms matches HUD_NOTICE_DURATION in main.rs.
-    function flashStatus(text, ms = 2500) {
+    function flashStatus(text, ms = 2500, kind = 'on') {
       clearTimeout(statusTimer);
-      body.dataset.notice = 'on';
+      body.dataset.notice = kind;
       body.dataset.downloading = 'on';
       downloadLabelEl.textContent = text;
       statusTimer = setTimeout(clearStatus, ms);
@@ -141,6 +141,9 @@
         body.dataset.style = style === 'classic' || style === 'cursor' ? style : 'notch';
       });
       await listen('notice', (e) => flashStatus(String(e.payload)));
+      // 6000 ms matches HUD_LEARNED_DURATION in main.rs.
+      await listen('learned', (e) => flashStatus(`Learned ${e.payload}`, 6000, 'learned'));
+      document.getElementById('undo').addEventListener('click', () => invoke('undo_learned'));
       await listen('model_download_start', () => setDownloadProgress(0));
       await listen('model_download_progress', (e) => setDownloadProgress(e.payload));
       await listen('model_download_complete', () => setDownloadProgress(100));

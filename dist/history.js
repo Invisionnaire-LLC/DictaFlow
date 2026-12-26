@@ -105,9 +105,9 @@
         case 'save': {
           const textarea = row.querySelector('textarea.entry-edit');
           const text = textarea.value.trim();
-          await invoke('update_history_entry', { id, cleaned: text });
+          const learned = await invoke('update_history_entry', { id, cleaned: text });
           entry.cleaned = textarea.value = text;
-          setMsg('Saved.', 'ok');
+          setMsg(learned.length ? `Saved. Learned ${learned.join(', ')}.` : 'Saved.', 'ok');
           break;
         }
         case 'copy-cleaned':

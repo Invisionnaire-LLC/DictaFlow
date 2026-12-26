@@ -2,6 +2,6 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "All DictaFlow windows: invoke app commands and listen to backend events.",
-  "windows": ["hud", "about", "settings", "history"],
+  "windows": ["hud", "about", "settings", "history", "update"],
   "permissions": ["core:default"]
 }

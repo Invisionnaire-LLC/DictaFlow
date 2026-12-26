@@ -181,6 +181,24 @@
     /* A notice gets the whole pill: "No speech heard" only fits 110px without the icon. */
     body[data-notice="on"] :is(#mic, #spinner, #preview) { display: none !important; }
 
+    /* "Learned McKenzie" with an Undo button. */
+    body[data-notice="learned"] #download-label { flex: 1 1 auto; max-width: none; color: #fff; }
+    #undo {
+      display: none;
+      order: 2;
+      flex: 0 0 auto;
+      border: 0;
+      border-radius: 8px;
+      padding: 4px 8px;
+      font: 600 10px -apple-system, Segoe UI, Roboto, sans-serif;
+      color: #fff;
+      background: rgba(255, 255, 255, 0.18);
+      cursor: pointer;
+    }
+    #undo:hover { background: rgba(255, 255, 255, 0.3); }
+    body[data-notice="learned"] #undo { display: block; }
+    body[data-notice="learned"] :is(#mic, #spinner, #preview) { display: none !important; }
+
     @keyframes spin { to { transform: rotate(360deg); } }
   </style>
 </head>
@@ -197,6 +215,7 @@
         <div class="bar"></div>
       </div>
       <div id="spinner"></div>
+      <button id="undo" type="button">Undo</button>
       <svg id="mic" viewBox="0 0 24 24" fill="currentColor">
         <path d="M12 14a3 3 0 0 0 3-3V5a3 3 0 1 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-3.08A7 7 0 0 0 19 11h-2z"/>
       </svg>

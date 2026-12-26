@@ -44,6 +44,24 @@ pub fn capture_frontmost_pid() -> Option<i32> {
     None
 }
 
+#[cfg(target_os = "macos")]
+pub fn is_terminal(pid: i32) -> bool {
+    macos::target_bundle_id(Some(pid)).is_some_and(|id| macos::is_terminal_bundle_id(&id))
+}
+
+/// Bring an app back to the front.
+#[cfg(target_os = "macos")]
+pub fn activate(pid: Option<i32>) {
+    macos::ensure_target_active(pid);
+}
+
+/// The whole text of the text box in use in an app, and of what surrounds it. Apps differ
+/// in which of these has the text. Empty for password fields.
+#[cfg(target_os = "macos")]
+pub fn field_texts(pid: i32) -> Vec<String> {
+    macos::field_texts(pid)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 // Paste verification only exists on macOS.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -328,6 +346,7 @@ mod macos {
             value: CFTypeRef,
         ) -> i32;
         fn AXValueCreate(type_: u32, value: *const c_void) -> *mut c_void;
+        fn AXUIElementSetMessagingTimeout(element: *mut c_void, seconds: f32) -> i32;
     }
 
     #[allow(non_upper_case_globals)]
@@ -482,6 +501,37 @@ mod macos {
         focused_element(target_pid).and_then(read_element_tree_text)
     }
 
+    pub fn field_texts(pid: i32) -> Vec<String> {
+        /// These reads repeat, so a busy app must not hold them up for long.
+        const TIMEOUT_SECS: f32 = 0.25;
+        const MAX_CHARS: i64 = 50_000;
+
+        let mut texts = Vec::new();
+        unsafe {
+            let root = AxElement::new(AXUIElementCreateApplication(pid));
+            AXUIElementSetMessagingTimeout(root.as_ptr(), TIMEOUT_SECS);
+            let mut current = focused_element_for_root(root.as_ptr());
+            for _ in 0..4 {
+                let Some(element) = current else { break };
+                let ptr = element.as_ptr();
+                AXUIElementSetMessagingTimeout(ptr, TIMEOUT_SECS);
+                let subrole = ax_copy_attr(ptr, "AXSubrole").and_then(|v| cf_type_to_string(v));
+                if subrole.as_deref() == Some("AXSecureTextField") {
+                    return Vec::new();
+                }
+                if character_count(ptr).unwrap_or(0) <= MAX_CHARS {
+                    let text = ax_copy_attr(ptr, "AXValue")
+                        .and_then(|v| cf_type_to_string(v))
+                        .filter(|text| !text.is_empty())
+                        .or_else(|| read_ax_full_text(ptr));
+                    texts.extend(text.filter(|text| text.len() as i64 <= MAX_CHARS * 4));
+                }
+                current = parent_element(ptr);
+            }
+        }
+        texts
+    }
+
     fn read_element_tree_text(mut current: AxElement) -> Option<String> {
         for _ in 0..4 {
             if let Some(text) = read_element_text(current.as_ptr()) {
@@ -583,15 +633,18 @@ mod macos {
         }
     }
 
+    unsafe fn character_count(element: *mut c_void) -> Option<i64> {
+        let count_ref = ax_copy_attr(element, "AXNumberOfCharacters")?;
+        // SAFETY: `count_ref` came from `AXUIElementCopyAttributeValue` (Create Rule);
+        // take ownership of the +1 reference so it is released exactly once on drop.
+        CFType::wrap_under_create_rule(count_ref)
+            .downcast_into::<CFNumber>()?
+            .to_i64()
+    }
+
     fn read_ax_full_text(element: *mut c_void) -> Option<String> {
         unsafe {
-            let count_ref = ax_copy_attr(element, "AXNumberOfCharacters")?;
-            // SAFETY: `count_ref` came from `AXUIElementCopyAttributeValue` (Create Rule);
-            // take ownership of the +1 reference so it is released exactly once on drop.
-            let count = CFType::wrap_under_create_rule(count_ref)
-                .downcast_into::<CFNumber>()?
-                .to_i64()
-                .unwrap_or(0);
+            let count = character_count(element)?;
             if count <= 0 {
                 return None;
             }

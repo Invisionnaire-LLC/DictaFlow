@@ -11,6 +11,11 @@ use serde::{Deserialize, Serialize};
 
 const MAX_REPLACEMENTS: usize = 200;
 const MAX_PROMPT_CHARS: usize = 800;
+/// Learned words are kept few: too many hints make Whisper less accurate.
+const MAX_LEARNED: usize = 50;
+const MAX_LEARNED_PROMPT_CHARS: usize = 300;
+/// Fixes of the same word before it is replaced automatically.
+const REPLACE_AFTER: u32 = 2;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Replacement {
@@ -18,10 +23,35 @@ pub struct Replacement {
     pub to: String,
 }
 
+/// A word the user fixed after a dictation (see `learn.rs`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Learned {
+    pub heard: String,
+    pub word: String,
+    /// How often the user made this fix.
+    pub times: u32,
+    /// `heard` is a normal word like "cloud", so it is never replaced automatically.
+    #[serde(default)]
+    pub common: bool,
+}
+
+impl Learned {
+    fn is(&self, heard: &str, word: &str) -> bool {
+        self.word == word && self.heard.to_lowercase() == heard.to_lowercase()
+    }
+
+    pub fn replaces(&self) -> bool {
+        self.times >= REPLACE_AFTER && !self.common
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct DictionaryFile {
     #[serde(default)]
     replacements: Vec<Replacement>,
+    /// Oldest first.
+    #[serde(default)]
+    learned: Vec<Learned>,
     /// The file exists but couldn't be read, so saving now would wipe it.
     #[serde(skip)]
     unread: bool,
@@ -46,20 +76,35 @@ fn bump_dictionary_generation() {
     DICT_GEN.fetch_add(1, Ordering::Release);
 }
 
-/// Snapshot the dictionary and compile each replacement into a `\b…\b` regex once.
-fn compile_replacements() -> Vec<CompiledReplacement> {
-    let mut ordered = {
-        let dict = DICT.lock();
-        dict.replacements.clone()
-    };
+/// Compile each replacement into a `\b…\b` regex once.
+fn compile_replacements(dict: &DictionaryFile) -> Vec<CompiledReplacement> {
+    let mut ordered: Vec<Replacement> = dict
+        .replacements
+        .iter()
+        .filter(|r| !r.from.is_empty() && !r.from.eq_ignore_ascii_case(&r.to))
+        .cloned()
+        .collect();
+    // The user's own corrections win over learned ones.
+    let learned: Vec<Replacement> = dict
+        .learned
+        .iter()
+        .filter(|l| l.replaces())
+        .filter(|l| {
+            !ordered
+                .iter()
+                .any(|r| r.from.eq_ignore_ascii_case(&l.heard))
+        })
+        .map(|l| Replacement {
+            from: l.heard.clone(),
+            to: l.word.clone(),
+        })
+        .collect();
+    ordered.extend(learned);
     // Longest `from` first so multi-word phrases win over their sub-words.
     ordered.sort_by_key(|r| std::cmp::Reverse(r.from.len()));
 
     let mut compiled = Vec::new();
     for rep in ordered {
-        if rep.from.is_empty() || rep.from.eq_ignore_ascii_case(&rep.to) {
-            continue;
-        }
         if is_ambiguous_common_word(&rep.from) && !rep.from.contains(' ') {
             continue;
         }
@@ -134,13 +179,67 @@ impl DictionaryFile {
             self.replacements.drain(0..overflow);
         }
     }
+
+    /// Returns whether there is something new to tell the user: a new word, or a word
+    /// that is replaced automatically from now on.
+    fn learn(&mut self, heard: &str, word: &str, common: bool) -> bool {
+        // Changed back: the earlier fix was a mistake.
+        if let Some(i) = self.learned.iter().position(|l| l.is(word, heard)) {
+            self.learned.remove(i);
+            return false;
+        }
+        let times = match self.learned.iter().position(|l| l.is(heard, word)) {
+            Some(i) => self.learned.remove(i).times + 1,
+            None => 1,
+        };
+        // One spelling per misheard word: the latest.
+        let key = heard.to_lowercase();
+        self.learned.retain(|l| l.heard.to_lowercase() != key);
+        self.learned.push(Learned {
+            heard: heard.to_string(),
+            word: word.to_string(),
+            times,
+            common,
+        });
+        if self.learned.len() > MAX_LEARNED {
+            self.learned.remove(0);
+        }
+        times == 1 || (times == REPLACE_AFTER && !common)
+    }
+
+    /// Take back one fix.
+    fn unlearn(&mut self, heard: &str, word: &str) {
+        if let Some(i) = self.learned.iter().position(|l| l.is(heard, word)) {
+            self.learned[i].times -= 1;
+            if self.learned[i].times == 0 {
+                self.learned.remove(i);
+            }
+        }
+    }
+
+    /// The newest learned words that are not in `prompt` yet.
+    fn learned_prompt(&self, prompt: &str) -> String {
+        let mut words: Vec<&str> = Vec::new();
+        let mut len = 0;
+        for word in self.learned.iter().rev().map(|l| l.word.as_str()) {
+            if prompt.contains(word) || words.contains(&word) {
+                continue;
+            }
+            len += word.chars().count() + 2;
+            if len > MAX_LEARNED_PROMPT_CHARS {
+                break;
+            }
+            words.push(word);
+        }
+        words.join(", ")
+    }
 }
 
 pub fn apply_replacements(text: &str) -> String {
     let generation = DICT_GEN.load(Ordering::Acquire);
     let mut cache = REGEX_CACHE.lock();
     if cache.0 != generation {
-        cache.1 = compile_replacements();
+        cache.1 = compile_replacements(&DICT.lock());
         cache.0 = generation;
     }
     if cache.1.is_empty() {
@@ -195,6 +294,39 @@ pub fn delete_replacement(from: &str) -> Result<bool> {
     drop(dict);
     bump_dictionary_generation();
     Ok(true)
+}
+
+/// Change the learned words and save them.
+fn change_learned<T>(change: impl FnOnce(&mut DictionaryFile) -> T) -> Result<T> {
+    let mut dict = DICT.lock();
+    dict.ensure_read(dictionary_path())?;
+    let result = change(&mut dict);
+    dict.save()?;
+    drop(dict);
+    bump_dictionary_generation();
+    Ok(result)
+}
+
+/// Remember a fix the user made. Returns whether it is news to the user.
+pub fn learn(heard: &str, word: &str, common: bool) -> Result<bool> {
+    change_learned(|dict| dict.learn(heard, word, common))
+}
+
+pub fn unlearn(heard: &str, word: &str) -> Result<()> {
+    change_learned(|dict| dict.unlearn(heard, word))
+}
+
+pub fn delete_learned(heard: &str, word: &str) -> Result<()> {
+    change_learned(|dict| dict.learned.retain(|l| !l.is(heard, word)))
+}
+
+/// Newest first.
+pub fn list_learned() -> Vec<Learned> {
+    DICT.lock().learned.iter().rev().cloned().collect()
+}
+
+pub fn learned_prompt(prompt: &str) -> String {
+    DICT.lock().learned_prompt(prompt)
 }
 
 pub fn whisper_prompt() -> String {
@@ -322,6 +454,77 @@ mod tests {
         let re = RegexBuilder::new(&pattern).build().unwrap();
         let out = re.replace_all("The price is good", NoExpand("$5"));
         assert_eq!(out, "The $5 is good");
+    }
+
+    fn replace(dict: &DictionaryFile, text: &str) -> String {
+        compile_replacements(dict)
+            .iter()
+            .fold(text.to_string(), |out, rep| {
+                rep.re.replace_all(&out, NoExpand(&rep.to)).into_owned()
+            })
+    }
+
+    #[test]
+    fn a_learned_word_is_replaced_from_the_second_fix_on() {
+        let mut dict = DictionaryFile::default();
+        assert!(dict.learn("Mackenzie", "McKenzie", false));
+        assert_eq!(dict.learned_prompt(""), "McKenzie");
+        assert_eq!(replace(&dict, "Ask Mackenzie."), "Ask Mackenzie.");
+
+        assert!(dict.learn("mackenzie", "McKenzie", false));
+        assert_eq!(replace(&dict, "Ask Mackenzie."), "Ask McKenzie.");
+        assert!(!dict.learn("Mackenzie", "McKenzie", false));
+
+        dict.learned[0].times = 2;
+        dict.unlearn("Mackenzie", "McKenzie");
+        assert_eq!(replace(&dict, "Ask Mackenzie."), "Ask Mackenzie.");
+        dict.unlearn("Mackenzie", "McKenzie");
+        assert!(dict.learned.is_empty());
+    }
+
+    #[test]
+    fn a_normal_word_is_never_replaced_by_a_learned_one() {
+        let mut dict = DictionaryFile::default();
+        assert!(dict.learn("rest", "Rust", true));
+        assert!(!dict.learn("rest", "Rust", true));
+        assert_eq!(replace(&dict, "the rest of it"), "the rest of it");
+    }
+
+    #[test]
+    fn learned_words_give_way_to_newer_fixes_and_to_the_users_own() {
+        let mut dict = DictionaryFile::default();
+        dict.learn("Shawn", "Shaun", false);
+        dict.learn("Shawn", "Sean", false);
+        dict.learn("Shawn", "Sean", false);
+        assert_eq!(dict.learned.len(), 1);
+        assert_eq!(replace(&dict, "Shawn"), "Sean");
+        dict.upsert_replacement("shawn".into(), "SHAWN".into());
+        assert_eq!(replace(&dict, "Shawn"), "Sean");
+        dict.upsert_replacement("shawn".into(), "Shane".into());
+        assert_eq!(replace(&dict, "Shawn"), "Shane");
+
+        // Changing the word back forgets it.
+        assert!(!dict.learn("Sean", "Shawn", false));
+        assert!(dict.learned.is_empty());
+    }
+
+    #[test]
+    fn only_the_newest_learned_words_are_kept_and_hinted() {
+        let mut dict = DictionaryFile::default();
+        for i in 0..60 {
+            dict.learn(&format!("heard{i}"), &format!("Word{i}"), false);
+        }
+        assert_eq!(dict.learned.len(), MAX_LEARNED);
+        let prompt = dict.learned_prompt("Word59, Other");
+        assert!(prompt.starts_with("Word58, Word57"));
+        assert!(prompt.len() <= MAX_LEARNED_PROMPT_CHARS);
+    }
+
+    #[test]
+    fn dictionaries_from_older_versions_still_load() {
+        let old = r#"{"replacements":[{"from":"a","to":"b"}]}"#;
+        let dict: DictionaryFile = serde_json::from_str(old).unwrap();
+        assert_eq!((dict.replacements.len(), dict.learned.len()), (1, 0));
     }
 
     fn temp_dictionary(label: &str) -> PathBuf {

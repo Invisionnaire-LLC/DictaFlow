@@ -26,6 +26,25 @@ const CLAUSE_START_WORDS: &[&str] = &[
     "am", "let", "now", "well", "okay", "ok",
 ];
 
+/// Before a spoken command, these mean it is part of the sentence: "the new line of
+/// shoes", "came to a full stop".
+const DETERMINERS: &[&str] = &[
+    "a", "an", "the", "this", "that", "these", "those", "my", "your", "his", "her", "its", "our",
+    "their", "each", "every", "another", "any", "whole",
+];
+
+/// Small words people stutter on. Other repeats can be meant ("very very good", "he had
+/// had enough", "bye bye"), so they stay.
+const STUTTER_WORDS: &[&str] = &[
+    // English
+    "a", "an", "the", "and", "or", "but", "of", "to", "in", "on", "at", "for", "from", "with", "by",
+    "as", "if", "i", "we", "you", "he", "she", "it", "they", "my", "your", "our", "their", "this",
+    "these", "are", "was", "were", "can", "will", "would", "should", "could", "um", "uh",
+    // Spanish
+    "el", "la", "los", "las", "un", "una", "de", "del", "al", "y", "que", "en", "con", "por",
+    "para", "mi", "su", "se", "lo", "es", "yo", "como", "pero",
+];
+
 const FILLERS: &[&str] = &["um", "umm", "uh", "uhh", "erm", "ah", "ahh", "mhm", "hmm"];
 
 static SPOKEN_COMMAND_REGEXES: Lazy<Vec<(Regex, &'static str)>> = Lazy::new(|| {
@@ -92,9 +111,24 @@ pub fn apply(input: &str) -> String {
 pub fn replace_spoken_commands(text: &str) -> String {
     let mut result = replace_ambiguous_spoken(text);
     for (re, rep) in SPOKEN_COMMAND_REGEXES.iter() {
-        result = re.replace_all(&result, *rep).into_owned();
+        let replaced = re.replace_all(&result, |found: &regex::Captures| {
+            let command = found.get(0).expect("group 0 always matches");
+            if is_part_of_sentence(&result[..command.start()], &result[command.end()..]) {
+                command.as_str().to_string()
+            } else {
+                rep.to_string()
+            }
+        });
+        result = replaced.into_owned();
     }
     result
+}
+
+/// Whether the words around a spoken command show it was not meant as one.
+fn is_part_of_sentence(before: &str, after: &str) -> bool {
+    let previous = before.split_whitespace().next_back().unwrap_or_default();
+    let next = after.split_whitespace().next().unwrap_or_default();
+    DETERMINERS.contains(&previous.to_lowercase().as_str()) || next.eq_ignore_ascii_case("of")
 }
 
 fn replace_ambiguous_spoken(text: &str) -> String {
@@ -136,7 +170,7 @@ pub fn collapse_whitespace(text: &str) -> String {
     c.into_owned()
 }
 
-/// Drop a word that repeats the previous one with only spaces between them
+/// Drop a stuttered word that repeats the previous one with only spaces between them
 /// ("the the cat" → "the cat"), case-insensitively, keeping the first.
 pub fn collapse_repeated_words(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
@@ -149,6 +183,7 @@ pub fn collapse_repeated_words(text: &str) -> String {
             if !gap.is_empty()
                 && gap.bytes().all(|b| b == b' ')
                 && kept.to_lowercase() == word.as_str().to_lowercase()
+                && STUTTER_WORDS.contains(&kept.to_lowercase().as_str())
             {
                 out.push_str(&text[copied_to..prev_end]);
                 copied_to = word.end();
@@ -271,7 +306,7 @@ mod tests {
     #[test]
     fn repeated_words_collapse_runs_and_ignore_case() {
         assert_eq!(collapse_repeated_words("The the the cat"), "The cat");
-        assert_eq!(collapse_repeated_words("go go, go"), "go, go");
+        assert_eq!(collapse_repeated_words("to to, to"), "to, to");
         assert_eq!(collapse_repeated_words("a b a b"), "a b a b");
         assert_eq!(
             collapse_repeated_words("no repeats here"),
@@ -342,6 +377,33 @@ mod tests {
         // so they should NOT collapse.
         let out = apply("we went in inside the house");
         assert!(out.contains("in inside"), "got: {}", out);
+    }
+
+    #[test]
+    fn meant_repeats_are_kept() {
+        for text in [
+            "It was very very good.",
+            "He had had enough.",
+            "I know that that works.",
+            "Está muy muy bien.",
+        ] {
+            assert_eq!(apply(text), text);
+        }
+        assert_eq!(apply("de de verdad"), "De verdad.");
+    }
+
+    #[test]
+    fn spoken_commands_inside_a_sentence_are_kept() {
+        for text in [
+            "The new line of shoes is out.",
+            "We sell new line of shoes.",
+            "The car came to a full stop.",
+            "Add the question mark there.",
+        ] {
+            assert_eq!(apply(text), text);
+        }
+        assert_eq!(apply("first line new line second"), "First line\nSecond.");
+        assert_eq!(apply("is it ready question mark"), "Is it ready?");
     }
 
     #[test]

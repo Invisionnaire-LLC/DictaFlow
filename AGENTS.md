@@ -22,7 +22,7 @@ Flujo de uso:
 5. Se **pega** el resultado en la app activa: insert por **Accessibility** (AXUIElement) con
    fallback a **`Cmd+V` sintético** (`CGEvent`, `paste.rs`). Opción de **auto‑Enter** tras pegar.
 
-Es un **menu-bar agent**: `LSUIElement = true`, no aparece en el Dock. Versión actual: **1.0.0**.
+Es un **menu-bar agent**: `LSUIElement = true`, no aparece en el Dock. La versión está en `tauri.conf.json`.
 
 ### Permisos macOS que necesita
 - **Micrófono** (`NSMicrophoneUsageDescription`) — para grabar.
@@ -42,6 +42,7 @@ dist/                    UI del WebView (HTML + JS plano en archivos aparte, sin
   hud.html/.js           Pastilla flotante (estado + waveform; estilos classic/notch/cursor)
   history.html/.js       Historial de dictados + edición/aprendizaje
   about.html/.js         About + logo Invisionnaire
+  update.html/.js        Ventana de actualización (novedades, instalar, progreso, errores)
   common.js              Helpers compartidos (espera de Tauri, setMsg, displayHotkey, escapeHtml)
 src-tauri/
   src/
@@ -54,7 +55,8 @@ src-tauri/
     main_thread.rs       Helpers de ops de ventana en el main thread
     hud_cursor.rs        HUD que sigue el cursor (multi‑monitor)
     secrets.rs           API keys en el Keychain (Security framework) + migración
-    dictionary.rs        Correcciones aprendidas (separadas del vocabulario manual)
+    dictionary.rs        Correcciones manuales y palabras aprendidas (separadas del vocabulario manual)
+    learn.rs             Aprende palabras cuando el usuario las corrige: compara el texto y vigila el campo
     cleanup/
       mod.rs             Hybrid cleaner (reglas + LLM), trait Cleaner, set_backend
       prompt.rs          Prompt/strip compartido entre backends
@@ -65,6 +67,7 @@ src-tauri/
     settings.rs          Persistencia de settings (JSON, cache en memoria) + LanguageMode
     history.rs           Historial de dictados (history.json, máx. 500)
     fs_util.rs           Carpeta de datos, escritura atómica, file lock, backup de JSON corrupto
+    updater.rs           Actualizaciones (solo macOS): buscar, ofrecer, descargar, instalar y reabrir
     login_item.rs        LaunchAgent para "abrir al login" (macOS)
     state.rs             Estado compartido de la app
   tauri.conf.json            Config Tauri/bundle (Developer ID). identifier = com.invisionnaire.dictaflow
@@ -72,6 +75,8 @@ src-tauri/
   Entitlements.plist / Entitlements.appstore.plist
   Info.plist
 scripts/                 Firma Developer ID + notarización + release App Store
+  release.sh             Publica una versión (o `--test-build`: compila y prueba sin publicar)
+  smoke-macos.sh         Abre una app ya compilada con una carpeta temporal y comprueba que funciona
 docs/PRIVACY-POLICY.md   Política de privacidad
 SECURITY.md              Cómo reportar vulnerabilidades + modelo de seguridad
 DECISIONS.md             Por qué la app funciona así; leer antes de cambiar un comportamiento y añadir las decisiones nuevas
@@ -83,7 +88,8 @@ DECISIONS.md             Por qué la app funciona así; leer antes de cambiar un
   `get_transcription_language`, `set_transcription_language`, `get_whisper_model_status`,
   `retry_model_download`
 - Vocabulario/diccionario: `get_vocabulary`, `set_vocabulary`, `list_dictionary`,
-  `add_dictionary_entry`, `delete_dictionary_entry`
+  `add_dictionary_entry`, `delete_dictionary_entry`, `get_learn_words`, `set_learn_words`,
+  `list_learned`, `delete_learned`, `undo_learned` (macOS, botón Undo de la pastilla)
 - Cleanup: `get_cleanup_config`, `get_cleanup_status`, `list_cleanup_models`, `set_cleanup_model`, `set_cleanup_backend`
 - HUD/UX: `get_hud_style`, `set_hud_style`, `get_live_transcript`, `set_live_transcript`,
   `get_hud_always_on_top`, `set_hud_always_on_top`, `reset_hud_position`, `get_auto_submit`, `set_auto_submit`,
@@ -94,6 +100,8 @@ DECISIONS.md             Por qué la app funciona así; leer antes de cambiar un
   `open_microphone_settings`
 - Login/varios: `get_launch_at_login`, `set_launch_at_login`, `launch_at_login_supported`,
   `close_settings`, `get_build_info`, `get_cursor_hud_status`
+- Actualizaciones (solo macOS): `get_update_status`, `check_for_updates`, `install_update`,
+  `close_update`, `get_update_checks`, `set_update_checks`
 
 ### Settings persistidos
 `~/Library/Application Support/DictaFlow/settings.json`
@@ -112,13 +120,15 @@ DECISIONS.md             Por qué la app funciona así; leer antes de cambiar un
   "transcription_language": "auto",      // "auto" | "en" | "es" | "translate_en"
   "auto_submit": false,
   "save_recordings": false,              // true = guardar el audio de cada dictado (si no, solo los fallidos)
-  "launch_at_login": false
+  "launch_at_login": false,
+  "check_for_updates": null,             // null = sí; false = no buscar versiones nuevas
+  "learn_words": null                    // null = sí; false = no aprender de las correcciones
 }
 ```
 > La **API key del cloud NO va aquí**: se guarda en el **Keychain** (`secrets.rs`). El campo
 > legacy `transcription_api_key` solo existe para migrar la key vieja de plaintext y luego se borra.
 > Otros archivos de datos: `vocabulary.txt` (palabras manuales) y `dictionary.json` (correcciones
-> aprendidas) — **separados a propósito** (uno no sobrescribe al otro).
+> manuales y palabras aprendidas) — **separados a propósito** (uno no sobrescribe al otro).
 
 ---
 
@@ -132,11 +142,21 @@ Desde `src-tauri/`:
 cargo fmt --check
 cargo check
 cargo clippy --all-targets -- -D warnings   # CI trata warnings como errores
-cargo test                                  # ~110 tests; nunca tocan los datos reales
+cargo test                                  # ~140 tests; nunca tocan los datos reales
 cargo tauri build                    # produce el .app
 ```
 El bundle queda en `src-tauri/target/release/bundle/macos/DictaFlow.app`
 (`scripts/install-macos.sh` lo borra después de instalar).
+
+### Publicar una versión
+
+`./scripts/release.sh 1.0.1 --notes "- Qué cambió"` hace commit, push, tag y publica: las apps
+instaladas la ofrecen en unas horas. **Pide permiso explícito cada vez**; prepararla no es permiso
+para publicarla. `--test-build` hace lo mismo sin publicar nada. Las llaves viven fuera del repo, en
+`~/.config/dictaflow/`: nunca las imprimas ni las copies aquí.
+
+Las actualizaciones solo funcionan en un `.app` compilado con `updater.key`. No cambies la `pubkey`
+de `tauri.conf.json`: las apps instaladas rechazarían todas las versiones siguientes.
 
 Listar modelos Ollama instalados:
 ```bash
@@ -234,7 +254,8 @@ SRC="<repo>/src-tauri/target/release/bundle/macos/DictaFlow.app"
 DST="/Applications/DictaFlow.app"
 
 # 1) Backup de la app actual (cambiar el binario revoca Accessibility)
-cp -R "$DST" "/Applications/DictaFlow.app.backup-$(date +%Y%m%d-%H%M%S)"
+#    En un zip fuera de /Applications: una copia .app aparece como un segundo DictaFlow
+ditto -c -k --keepParent "$DST" "<repo>/src-tauri/target/DictaFlow-previous.zip"
 
 # 2) Cerrar la instancia corriendo (hay single-instance lock: dos copias se estorban)
 osascript -e 'tell application "DictaFlow" to quit'; sleep 1
@@ -318,7 +339,8 @@ o ad-hoc y avisa que Accessibility puede resetearse en cada rebuild.
 4. **No matar la app en ejecución sin avisar.** Si necesitas reiniciarla, confírmalo primero.
 
 5. **Al restaurar/reemplazar la app, conserva un backup** (p. ej.
-   `cp -R /Applications/DictaFlow.app /Applications/DictaFlow.app.backup-<fecha>`) antes de
+   `ditto -c -k --keepParent /Applications/DictaFlow.app src-tauri/target/DictaFlow-previous.zip`;
+   nunca una copia `.app` en `/Applications`, porque aparece como un segundo DictaFlow) antes de
    sobrescribir, porque cambiar el binario revoca Accessibility y a veces hay que volver
    a la copia anterior.
 

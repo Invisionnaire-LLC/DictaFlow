@@ -46,10 +46,10 @@ With **live transcript** on, the HUD shows the words as you say them.
 Every dictation goes through two passes:
 
 1. **Rules**, which are instant and always on: they remove fillers ("um",
-   "uh"), collapse stutters ("the the"), capitalize sentences, add the final
-   period, and turn spoken commands into punctuation ("new line", "new
-   paragraph", "question mark", and "period" or "comma" when you clearly mean
-   them).
+   "uh"), collapse stutters ("the the", but not "very very"), capitalize
+   sentences, add the final period, and turn spoken commands into punctuation
+   ("new line", "new paragraph", "question mark", and "period" or "comma" when
+   you clearly mean them, so "the new line of shoes" stays as it is).
 2. **A local LLM** (optional): [Ollama](https://ollama.com) with `gemma3:1b`
    by default, or [LM Studio](https://lmstudio.ai), polishes the phrasing.
    It gets 800 ms. If it's not running, too slow, or returns nothing, you get
@@ -64,6 +64,11 @@ Under **Settings → Vocabulary**:
 - **Corrections**: "heard → wanted" pairs (`use cloud` → `use Claude`),
   applied to every dictation. Their "wanted" side also goes into Whisper's
   hint list.
+- **Learned words** (on a Mac): fix a misheard name or term right after
+  dictating, and DictaFlow remembers your spelling. Fix it the same way twice
+  and it gets replaced for you. The pill shows what was learned, with an
+  **Undo** button. Fixing the text in History teaches it too. Only the word is
+  saved, on your Mac, and you can turn it off.
 
 ### Languages
 
@@ -109,9 +114,21 @@ Paste at the cursor ──▶ saved to History
   paste twice.
 - **One dictation** can be up to 60 seconds long; at 60 seconds it finishes
   on its own and pastes what you said.
-- **Nothing phones home.** No account, no analytics, no tracking. The only
-  network calls are the model download and the cloud backend, if you turn it
-  on. See the [privacy policy](docs/PRIVACY-POLICY.md).
+- **No account, no analytics, no tracking.** The only network calls are the
+  model download, the check for new versions (which you can turn off) and the
+  cloud backend, if you turn it on. See the
+  [privacy policy](docs/PRIVACY-POLICY.md).
+
+### Updates
+
+On a Mac, DictaFlow looks for a new version when it starts and every four
+hours. When there is one, a small window shows what changed, without taking
+focus from what you're doing. Nothing is downloaded until you click **Install
+and Restart**, every update must carry our signature, and a dictation is never
+interrupted.
+
+You can also use **Check for Updates…** in the menu bar, or turn the automatic
+check off under **Settings → Startup**.
 
 ### Cloud transcription (optional)
 
@@ -123,7 +140,11 @@ model is unloaded to free memory.
 
 ## Get started
 
-You need:
+**[Download DictaFlow for Mac](https://storage.bml.gg/dictaflow-releases/DictaFlow-arm64.dmg)**
+(Apple silicon), open it and drag DictaFlow to Applications. Then continue
+with step 2 below. New versions install from inside the app.
+
+To build it yourself, you need:
 
 - A Mac with Apple silicon. Intel Macs, Windows and Linux build too, but get
   much less testing (see below).
@@ -219,6 +240,8 @@ In `src-tauri`:
 | `cargo clippy --all-targets -- -D warnings` | The lint CI runs, along with `cargo fmt --check`. |
 | `cargo tauri build --bundles app` | Builds `DictaFlow.app` (needs `cargo install tauri-cli --version "^2.0"`). |
 | `../scripts/release-macos.sh` | A signed (and, with Developer ID, notarized) release build. |
+| `../scripts/release.sh --test-build` | The build a release would use, tested and started once. Publishes nothing. |
+| `../scripts/release.sh 1.2.3 --notes "- What changed"` | Publishes a version, which installed apps then offer. |
 
 Release scripts read their Apple credentials from `scripts/apple-release.env`,
 which is gitignored: copy
@@ -230,9 +253,10 @@ fill it in. Mac App Store builds use `setup-appstore-signing.sh` and
 src-tauri/src/   main.rs (tray, HUD, Settings commands), pipeline.rs (hotkey →
                  record → transcribe → clean → paste), audio.rs, asr.rs (Whisper),
                  cloud_asr.rs (Groq/OpenAI), cleanup/ (rules, Ollama, LM Studio),
-                 paste.rs, dictionary.rs, history.rs, settings.rs, secrets.rs
-dist/            the HUD, Settings, History and About windows; common.js
-scripts/         signing, notarization and App Store tooling
+                 paste.rs, dictionary.rs, history.rs, settings.rs, secrets.rs,
+                 updater.rs
+dist/            the HUD, Settings, History, Update and About windows; common.js
+scripts/         signing, notarization, release and App Store tooling
 docs/            privacy policy, Windows build notes
 ```
 
@@ -241,7 +265,6 @@ macOS signing and permissions pitfalls, settings format, and project rules.
 
 ## What's next
 
-- **A signed, notarized download**, so you can install it without building.
 - **Real testing on Windows and Linux.**
 - **Faster live preview** by reusing Whisper's working memory between passes.
 - **Longer dictations** than 60 seconds.

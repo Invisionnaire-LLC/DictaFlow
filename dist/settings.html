@@ -23,6 +23,7 @@
     }
 
     *, *::before, *::after { box-sizing: border-box; }
+    [hidden] { display: none !important; }
 
     html, body {
       margin: 0;
@@ -719,6 +720,19 @@
         </div>
 
         <div class="card">
+          <div class="card-title">Learned words</div>
+          <div class="toggle-row">
+            <input id="learnWords" type="checkbox" aria-labelledby="learnWordsLabel" />
+            <div class="toggle-copy">
+              <strong id="learnWordsLabel">Learn when I fix a word</strong>
+              <span>Fix a misheard name or term where you dictated it, or in History. DictaFlow checks that text box for up to a minute and remembers only the word.</span>
+            </div>
+          </div>
+          <div id="learnedList" class="dict-list"></div>
+          <div id="learnedMsg" class="msg"></div>
+        </div>
+
+        <div class="card">
           <div class="card-title">Corrections</div>
           <p class="hint" style="margin-top:0;margin-bottom:12px">
             When Whisper hears one thing but you want another. Applied after transcription and fed back into future prompts.
@@ -768,6 +782,13 @@
           <p id="masLoginNote" class="hint" hidden>
             Launch at login is not available in the Mac App Store build because of App Sandbox restrictions.
           </p>
+          <div id="updateChecksRow" class="toggle-row" hidden>
+            <input id="updateChecks" type="checkbox" aria-labelledby="updateChecksLabel" />
+            <div class="toggle-copy">
+              <strong id="updateChecksLabel">Check for updates automatically</strong>
+              <span>Looks for a new version every few hours. Nothing is installed until you say so.</span>
+            </div>
+          </div>
           <div id="loginMsg" class="msg"></div>
           <p class="hint">Build <span id="buildVersion">…</span> · <span id="buildHash">…</span></p>
         </div>

@@ -102,13 +102,14 @@ pub fn delete(id: &str) -> Result<bool> {
 }
 
 /// Replace an entry's cleaned text. Returns `false` when no entry has `id`.
-pub fn update_cleaned(id: &str, cleaned: &str) -> Result<bool> {
+/// Returns the text it replaced, or `None` if there is no such entry.
+pub fn update_cleaned(id: &str, cleaned: &str) -> Result<Option<String>> {
     with_locked_history(|entries| {
         let Some(entry) = entries.iter_mut().find(|e| e.id == id) else {
-            return Ok((false, false));
+            return Ok((None, false));
         };
-        entry.cleaned = cleaned.to_string();
-        Ok((true, true))
+        let before = std::mem::replace(&mut entry.cleaned, cleaned.to_string());
+        Ok((Some(before), true))
     })
 }
 

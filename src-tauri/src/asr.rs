@@ -335,7 +335,7 @@ pub fn write_vocabulary(text: &str) -> Result<()> {
     crate::fs_util::write_atomic(&path, text.trim()).context("write vocabulary")
 }
 
-/// The Whisper initial prompt: custom vocabulary plus dictionary terms.
+/// The Whisper initial prompt: learned words, custom vocabulary and dictionary terms.
 /// Read fresh each call so edits apply without restarting the app.
 pub fn initial_prompt() -> String {
     let mut parts: Vec<String> = Vec::new();
@@ -347,7 +347,14 @@ pub fn initial_prompt() -> String {
     if !dict.is_empty() {
         parts.push(dict);
     }
-    parts.join(" ")
+    // First, because Whisper drops the start of a prompt that is too long.
+    let prompt = parts.join(" ");
+    let learned = crate::dictionary::learned_prompt(&prompt);
+    match (learned.is_empty(), prompt.is_empty()) {
+        (true, _) => prompt,
+        (_, true) => learned,
+        _ => format!("{learned}, {prompt}"),
+    }
 }
 
 pub fn is_model_downloaded() -> bool {

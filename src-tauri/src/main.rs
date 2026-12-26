@@ -9,6 +9,7 @@ mod dictionary;
 mod fs_util;
 mod history;
 mod hud_cursor;
+mod learn;
 mod login_item;
 mod main_thread;
 mod paste;
@@ -16,6 +17,8 @@ mod pipeline;
 mod secrets;
 mod settings;
 mod state;
+#[cfg(target_os = "macos")]
+mod updater;
 
 use std::fs::{File, OpenOptions};
 use std::io;
@@ -70,6 +73,9 @@ static SHUTTING_DOWN: AtomicBool = AtomicBool::new(false);
 
 /// How long a notice stays in the pill. Matches `flashStatus` in `hud.js`.
 const HUD_NOTICE_DURATION: Duration = Duration::from_millis(2500);
+/// Longer, so there is time to click Undo. Matches the `learned` event in `hud.js`.
+#[cfg(target_os = "macos")]
+const HUD_LEARNED_DURATION: Duration = Duration::from_secs(6);
 /// When the current notice ends.
 static HUD_NOTICE_UNTIL: Mutex<Option<Instant>> = Mutex::new(None);
 
@@ -161,29 +167,60 @@ pub(crate) fn set_state(app: &AppHandle, new_state: AppState) {
     tracing::debug!("state -> {:?}", new_state);
 }
 
-/// Show a short message in the pill, in every HUD style. All notices go through here.
-/// It runs on the main thread, where recordings start, so the two never race.
+/// Show a short message in the pill, in every HUD style.
 pub(crate) fn hud_notice(app: &AppHandle, text: &'static str) {
+    show_notice(app, "notice", text.to_string(), HUD_NOTICE_DURATION);
+}
+
+/// Say which words were learned, with an Undo button.
+#[cfg(target_os = "macos")]
+pub(crate) fn hud_learned(app: &AppHandle, words: String) {
+    show_notice(app, "learned", words, HUD_LEARNED_DURATION);
+}
+
+/// All notices go through here. It runs on the main thread, where recordings start, so
+/// the two never race.
+fn show_notice(app: &AppHandle, event: &'static str, text: String, duration: Duration) {
     let app_main = app.clone();
     let _ = app.run_on_main_thread(move || {
         let app = app_main;
         if current_state(&app) == AppState::Recording {
             return;
         }
-        *HUD_NOTICE_UNTIL.lock() = Some(Instant::now() + HUD_NOTICE_DURATION);
-        emit_hud(&app, "notice", text);
+        *HUD_NOTICE_UNTIL.lock() = Some(Instant::now() + duration);
+        emit_hud(&app, event, text);
+        let style = hud_style();
+        if hud_cursor::uses_waveform(&style) {
+            // The button needs the wide pill.
+            resize_waveform_hud(&app, &style, event == "learned");
+        }
         // The cursor pill is hidden unless recording.
         if hud_cursor::is_cursor_style(&hud_style()) {
             hud_cursor::show(&app);
         }
         refresh_hud_elevation(&app);
         thread::spawn(move || {
-            thread::sleep(HUD_NOTICE_DURATION);
+            thread::sleep(duration);
+            shrink_after_notice(&app);
             if hud_cursor::is_cursor_style(&hud_style()) {
                 hud_cursor::hide(&app);
             }
             refresh_hud_elevation(&app);
         });
+    });
+}
+
+/// Make the pill small again, unless something else is using it.
+fn shrink_after_notice(app: &AppHandle) {
+    let app_main = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let style = hud_style();
+        if hud_cursor::uses_waveform(&style)
+            && current_state(&app_main) != AppState::Recording
+            && !hud_notice_active()
+        {
+            resize_waveform_hud(&app_main, &style, false);
+        }
     });
 }
 
@@ -402,6 +439,12 @@ fn main() {
             list_dictionary,
             add_dictionary_entry,
             delete_dictionary_entry,
+            get_learn_words,
+            set_learn_words,
+            list_learned,
+            delete_learned,
+            #[cfg(target_os = "macos")]
+            undo_learned,
             get_hud_style,
             set_hud_style,
             get_live_transcript,
@@ -417,7 +460,19 @@ fn main() {
             get_whisper_model_status,
             retry_model_download,
             get_build_info,
-            get_cursor_hud_status
+            get_cursor_hud_status,
+            #[cfg(target_os = "macos")]
+            updater::get_update_status,
+            #[cfg(target_os = "macos")]
+            updater::check_for_updates,
+            #[cfg(target_os = "macos")]
+            updater::install_update,
+            #[cfg(target_os = "macos")]
+            updater::close_update,
+            #[cfg(target_os = "macos")]
+            updater::get_update_checks,
+            #[cfg(target_os = "macos")]
+            updater::set_update_checks,
         ])
         .setup(|app| {
             #[cfg(target_os = "macos")]
@@ -499,6 +554,12 @@ fn main() {
             spawn_control_socket(app.handle().clone());
             spawn_recordings_cleanup();
             spawn_initialization(app.handle().clone());
+            #[cfg(target_os = "macos")]
+            {
+                app.handle()
+                    .plugin(tauri_plugin_updater::Builder::new().build())?;
+                updater::start(app.handle().clone());
+            }
 
             if registered.is_err() {
                 // Opens on the Shortcut panel, which explains the problem.
@@ -600,7 +661,17 @@ fn build_menu<R: Runtime>(
     let mic_submenu =
         Submenu::with_id_and_items(app, "mic_submenu", "Microphone", true, &mic_items)?;
 
-    let mut items: Vec<&dyn IsMenuItem<R>> = vec![&about_item, &sep1];
+    let mut items: Vec<&dyn IsMenuItem<R>> = vec![&about_item];
+    #[cfg(target_os = "macos")]
+    let update_item = {
+        let label = updater::menu_label(&updater::status());
+        MenuItem::with_id(app, "update", label, true, None::<&str>)?
+    };
+    #[cfg(target_os = "macos")]
+    if updater::supported() {
+        items.push(&update_item);
+    }
+    items.push(&sep1);
     items.extend(language_items.iter().map(|i| i as &dyn IsMenuItem<R>));
     items.extend([
         &sep2 as &dyn IsMenuItem<R>,
@@ -654,6 +725,8 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
                         tracing::error!("history window: {:?}", e);
                     }
                 }
+                #[cfg(target_os = "macos")]
+                "update" => updater::open(app),
                 "quit" => app.exit(0),
                 id if id.starts_with("lang:") => {
                     let mode = settings::LanguageMode::parse(&id["lang:".len()..]);
@@ -696,7 +769,7 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
-fn refresh_tray_menu(app: &AppHandle) -> tauri::Result<()> {
+pub(crate) fn refresh_tray_menu(app: &AppHandle) -> tauri::Result<()> {
     let menu = current_menu(app)?;
     if let Some(tray) = app.tray_by_id("main") {
         tray.set_menu(Some(menu))?;
@@ -728,6 +801,8 @@ fn build_hud(app: &AppHandle) -> tauri::Result<()> {
         // dictated into.
         .focusable(!cfg!(target_os = "windows"))
         .shadow(false)
+        // Undo must work on the first click, while another app is in front.
+        .accept_first_mouse(true)
         .build()?;
 
     position_hud(&window);
@@ -927,7 +1002,7 @@ fn activate_application() {
 
 #[cfg(target_os = "macos")]
 #[allow(deprecated, unexpected_cfgs)] // cocoa::base aliases; objc2 migration tracked in #7
-fn order_window_front(window: &WebviewWindow) {
+fn order_window_front(window: &WebviewWindow, focus: bool) {
     use cocoa::base::{id, nil};
     use objc::{msg_send, sel, sel_impl};
 
@@ -942,16 +1017,23 @@ fn order_window_front(window: &WebviewWindow) {
         return;
     }
     unsafe {
-        let _: () = msg_send![ns_window, makeKeyAndOrderFront: nil];
+        if focus {
+            let _: () = msg_send![ns_window, makeKeyAndOrderFront: nil];
+        } else {
+            // In front of other apps' windows, while they keep the keyboard.
+            let _: () = msg_send![ns_window, orderFrontRegardless];
+        }
     }
 }
 
 fn auxiliary_windows_visible(app: &AppHandle) -> bool {
-    ["settings", "about", "history"].iter().any(|label| {
-        app.get_webview_window(label)
-            .and_then(|w| w.is_visible().ok())
-            .unwrap_or(false)
-    })
+    ["settings", "about", "history", "update"]
+        .iter()
+        .any(|label| {
+            app.get_webview_window(label)
+                .and_then(|w| w.is_visible().ok())
+                .unwrap_or(false)
+        })
 }
 
 fn restore_menu_bar_activation_policy(app: &AppHandle) {
@@ -972,7 +1054,7 @@ fn present_auxiliary_window(_app: &AppHandle, window: &WebviewWindow) {
     let _ = window.unminimize();
     let _ = window.show();
     #[cfg(target_os = "macos")]
-    order_window_front(window);
+    order_window_front(window, true);
     let _ = window.set_focus();
 }
 
@@ -984,9 +1066,23 @@ fn open_auxiliary_window(
     width: f64,
     height: f64,
 ) -> tauri::Result<()> {
+    let window = auxiliary_window(app, label, url, title, width, height, true)?;
+    present_auxiliary_window(app, &window);
+    Ok(())
+}
+
+/// The window, made if it isn't open yet. Without `focus` a new one starts hidden.
+fn auxiliary_window(
+    app: &AppHandle,
+    label: &str,
+    url: &str,
+    title: &str,
+    width: f64,
+    height: f64,
+    focus: bool,
+) -> tauri::Result<WebviewWindow> {
     if let Some(existing) = app.get_webview_window(label) {
-        present_auxiliary_window(app, &existing);
-        return Ok(());
+        return Ok(existing);
     }
 
     let app_for_close = app.clone();
@@ -997,6 +1093,8 @@ fn open_auxiliary_window(
         .minimizable(false)
         .maximizable(false)
         .center()
+        .visible(focus)
+        .focused(focus)
         .build()?;
 
     window.on_window_event(move |event| {
@@ -1008,8 +1106,19 @@ fn open_auxiliary_window(
         }
     });
 
-    present_auxiliary_window(app, &window);
-    Ok(())
+    Ok(window)
+}
+
+/// The update window. Without `focus` it appears in front, but the app being used keeps
+/// the keyboard.
+#[cfg(target_os = "macos")]
+pub(crate) fn show_update(app: &AppHandle, focus: bool) -> tauri::Result<()> {
+    let (label, page, title) = ("update", "update.html", "DictaFlow Update");
+    if focus {
+        return open_auxiliary_window(app, label, page, title, 460.0, 340.0);
+    }
+    let window = auxiliary_window(app, label, page, title, 460.0, 340.0, false)?;
+    app.run_on_main_thread(move || order_window_front(&window, false))
 }
 
 fn hud_style() -> String {
@@ -1136,6 +1245,11 @@ fn default_hud_anchor(monitor: &tauri::Monitor, scale: f64) -> HudAnchor {
 /// The monitor the user is currently on (under the mouse cursor), so the HUD
 /// follows them across displays. Falls back to the window's / primary monitor.
 fn active_monitor(window: &tauri::WebviewWindow) -> Option<tauri::Monitor> {
+    // Not the calls below on macOS: there `cursor_position` is in pixels and
+    // `monitor_from_point` takes points.
+    if let Some((_, monitor)) = hud_cursor::mouse_and_monitor(window) {
+        return Some(monitor);
+    }
     if let Ok(pos) = window.cursor_position() {
         if let Ok(Some(m)) = window.monitor_from_point(pos.x, pos.y) {
             return Some(m);
@@ -1153,20 +1267,70 @@ fn position_on_monitor(
     pos: HudPosition,
     w_phys: i32,
     h_phys: i32,
-    monitor: &tauri::Monitor,
+    (mx, my, mw, mh): PixelBounds,
 ) -> bool {
-    let mp = monitor.position();
-    let ms = monitor.size();
     let cx = pos.x + w_phys / 2;
     let cy = pos.y + h_phys / 2;
-    cx >= mp.x && cx < mp.x + ms.width as i32 && cy >= mp.y && cy < mp.y + ms.height as i32
+    cx >= mx && cx < mx + mw && cy >= my && cy < my + mh
+}
+
+/// `(x, y, width, height)` of a monitor, in its own pixels.
+type PixelBounds = (i32, i32, i32, i32);
+
+fn pixel_bounds(monitor: &tauri::Monitor) -> PixelBounds {
+    let (pos, size) = (monitor.position(), monitor.size());
+    (pos.x, pos.y, size.width as i32, size.height as i32)
+}
+
+/// Scale of the monitor the saved notch placement is on, since it was saved in that
+/// monitor's pixels. The same pixel can exist on two monitors with different scales; the
+/// saved compact width (`right - x`) then tells which one it was.
+fn saved_notch_scale(
+    settings: &settings::Settings,
+    monitors: &[(PixelBounds, f64)],
+) -> Option<f64> {
+    let saved_scale = settings
+        .hud_anchor
+        .zip(settings.hud_position)
+        .map(|(anchor, pos)| f64::from(anchor.right - pos.x) / HUD_COMPACT_W);
+    let on_monitor = |&&(bounds, scale): &&(PixelBounds, f64)| {
+        resolved_hud_anchor(settings, scale).is_some_and(|anchor| {
+            let w = to_phys(HUD_EXPANDED_W, scale);
+            let pos = HudPosition {
+                x: anchor.right - w,
+                y: anchor.top,
+            };
+            position_on_monitor(pos, w, to_phys(HUD_COMPACT_H, scale), bounds)
+        })
+    };
+    let mut candidates = monitors.iter().filter(on_monitor);
+    candidates
+        .clone()
+        .find(|(_, scale)| Some(*scale) == saved_scale)
+        .or_else(|| candidates.next())
+        .map(|&(_, scale)| scale)
+}
+
+/// Move the HUD to a position in pixels of a monitor with this `scale`.
+fn move_hud(window: &tauri::WebviewWindow, x: i32, y: i32, scale: f64) {
+    let position = PhysicalPosition::new(x, y);
+    // tao would convert pixels with the scale of the monitor the HUD is still on. Windows
+    // has one pixel space for all monitors.
+    #[cfg(target_os = "macos")]
+    let position = position.to_logical::<f64>(scale);
+    #[cfg(not(target_os = "macos"))]
+    let _ = scale;
+    let _ = window.set_position(position);
 }
 
 fn position_hud(window: &tauri::WebviewWindow) {
-    let scale = window.scale_factor().unwrap_or(1.0);
     let settings = settings::Settings::load();
     let style = hud_style();
     let monitor = active_monitor(window);
+    let scale = monitor
+        .as_ref()
+        .map(|m| m.scale_factor())
+        .unwrap_or_else(|| window.scale_factor().unwrap_or(1.0));
 
     if hud_cursor::is_cursor_style(&style) {
         hud_cursor::position_cursor_hud(window);
@@ -1203,7 +1367,7 @@ fn position_hud(window: &tauri::WebviewWindow) {
             .filter(|p| {
                 monitor
                     .as_ref()
-                    .map(|m| position_on_monitor(*p, w_phys, h_phys, m))
+                    .map(|m| position_on_monitor(*p, w_phys, h_phys, pixel_bounds(m)))
                     .unwrap_or(true)
             })
             .or_else(|| {
@@ -1212,13 +1376,20 @@ fn position_hud(window: &tauri::WebviewWindow) {
                     .map(|m| default_classic_hud_position(m, scale))
             });
         if let Some(pos) = pos {
-            let _ = window.set_position(PhysicalPosition::new(pos.x, pos.y));
+            move_hud(window, pos.x, pos.y, scale);
         }
         mark_hud_placed_programmatically(window);
         let _ = window.show();
         return;
     }
 
+    let monitors: Vec<_> = window
+        .available_monitors()
+        .unwrap_or_default()
+        .iter()
+        .map(|m| (pixel_bounds(m), m.scale_factor()))
+        .collect();
+    let scale = saved_notch_scale(&settings, &monitors).unwrap_or(scale);
     let expanded_w_phys = to_phys(HUD_EXPANDED_W, scale);
     let h_phys = to_phys(HUD_COMPACT_H, scale);
     let anchor = if let Some(anchor) = settings.hud_anchor {
@@ -1256,7 +1427,7 @@ fn position_hud(window: &tauri::WebviewWindow) {
 
     if let Some(anchor) = anchor {
         let x = anchor.right - expanded_w_phys;
-        let _ = window.set_position(PhysicalPosition::new(x, anchor.top));
+        move_hud(window, x, anchor.top, scale);
     }
     let _ = window.set_size(LogicalSize::new(HUD_EXPANDED_W, HUD_COMPACT_H));
     mark_hud_placed_programmatically(window);
@@ -1432,8 +1603,9 @@ pub(crate) fn expand_hud(app: &AppHandle) {
             emit_hud(app, "partial", "Listening…");
         }
     }
-    if hud_cursor::uses_waveform(&style) && transcript {
-        resize_waveform_hud(app, &style, true);
+    if hud_cursor::uses_waveform(&style) {
+        // Small without live text, also right after a wide notice.
+        resize_waveform_hud(app, &style, transcript);
     }
 }
 
@@ -1480,6 +1652,12 @@ fn show_history(app: AppHandle) -> tauri::Result<()> {
     )
 }
 
+/// Refresh the learned words in Settings, if it is open.
+#[cfg(target_os = "macos")]
+pub(crate) fn emit_learned_changed(app: &AppHandle) {
+    let _ = app.emit_to("settings", "learned_changed", ());
+}
+
 /// Update the AI cleanup status in Settings, if it is open.
 pub(crate) fn emit_cleanup_status(app: &AppHandle) {
     if let Some(ctx) = app.try_state::<AppContext>() {
@@ -1517,16 +1695,67 @@ fn copy_text(app: AppHandle, text: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-async fn update_history_entry(id: String, cleaned: String) -> Result<(), String> {
+async fn update_history_entry(
+    app: AppHandle,
+    id: String,
+    cleaned: String,
+) -> Result<Vec<String>, String> {
     let cleaned = cleaned.trim().to_string();
     if cleaned.is_empty() {
         return Err("text cannot be empty".into());
     }
-    match blocking(move || history::update_cleaned(&id, &cleaned)).await? {
-        Ok(true) => Ok(()),
-        Ok(false) => Err("history entry not found".into()),
+    blocking(move || match history::update_cleaned(&id, &cleaned) {
+        Ok(Some(before)) => Ok(learn::from_edit(&app, &before, &cleaned)),
+        Ok(None) => Err("history entry not found".into()),
         Err(e) => Err(e.to_string()),
-    }
+    })
+    .await?
+}
+
+#[tauri::command]
+fn get_learn_words() -> bool {
+    settings::Settings::load().learns_words()
+}
+
+#[tauri::command]
+fn set_learn_words(enabled: bool) -> Result<bool, String> {
+    settings::Settings::update(|s| s.learn_words = Some(enabled)).map_err(|e| e.to_string())?;
+    Ok(enabled)
+}
+
+#[derive(serde::Serialize)]
+struct LearnedWord {
+    heard: String,
+    word: String,
+    /// Replaced automatically, not just hinted.
+    replaces: bool,
+}
+
+#[tauri::command]
+async fn list_learned() -> Result<Vec<LearnedWord>, String> {
+    blocking(|| {
+        dictionary::list_learned()
+            .into_iter()
+            .map(|l| LearnedWord {
+                replaces: l.replaces(),
+                heard: l.heard,
+                word: l.word,
+            })
+            .collect()
+    })
+    .await
+}
+
+#[tauri::command]
+async fn delete_learned(heard: String, word: String) -> Result<(), String> {
+    blocking(move || dictionary::delete_learned(&heard, &word).map_err(|e| e.to_string())).await?
+}
+
+/// The Undo button in the pill.
+#[cfg(target_os = "macos")]
+#[tauri::command]
+async fn undo_learned(app: AppHandle) -> Result<(), String> {
+    blocking(move || learn::undo(&app)).await
 }
 
 #[tauri::command]

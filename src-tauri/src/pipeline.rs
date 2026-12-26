@@ -58,6 +58,8 @@ pub(crate) fn handle_press(app: AppHandle) {
         return;
     }
 
+    #[cfg(target_os = "macos")]
+    crate::learn::stop_watching();
     *ctx.hotkey_press_at.lock() = Some(Instant::now());
     *ctx.ignore_hotkey_release.lock() = false;
     *ctx.paste_target_pid.lock() = paste::capture_frontmost_pid();
@@ -213,6 +215,9 @@ fn finish_recording(app: AppHandle) {
             if let Err(e) = paste::press_enter(&app_clone) {
                 tracing::warn!("auto-submit enter failed: {:?}", e);
             }
+        } else {
+            #[cfg(target_os = "macos")]
+            crate::learn::watch(&app_clone, &cleaned, target_pid);
         }
 
         if let Some(ctx) = app_clone.try_state::<AppContext>() {

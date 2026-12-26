@@ -325,8 +325,68 @@
       }
     }
 
+    const learnWordsEl = document.getElementById("learnWords");
+    const learnedListEl = document.getElementById("learnedList");
+    const learnedMsgEl = document.getElementById("learnedMsg");
+
+    async function loadLearned() {
+      try {
+        learnWordsEl.checked = await invoke("get_learn_words");
+        const items = await invoke("list_learned");
+        learnedListEl.replaceChildren(...items.map((item) => {
+          const row = document.createElement("div");
+          row.className = "dict-item";
+          const pair = document.createElement("div");
+          pair.className = "dict-pair";
+          pair.innerHTML = item.replaces
+            ? `<span class="from">${escapeHtml(item.heard)}</span><span class="arrow">→</span><span class="to">${escapeHtml(item.word)}</span>`
+            : `<span class="to">${escapeHtml(item.word)}</span>`;
+          pair.title = item.replaces
+            ? "Replaced automatically"
+            : `Heard as "${item.heard}". DictaFlow now listens for ${item.word}.`;
+          const del = document.createElement("button");
+          del.className = "dict-delete";
+          del.type = "button";
+          del.textContent = "Remove";
+          del.addEventListener("click", async () => {
+            try {
+              await invoke("delete_learned", { heard: item.heard, word: item.word });
+              await loadLearned();
+              setMsg(learnedMsgEl, `Removed ${item.word}.`, "ok");
+            } catch (err) {
+              setMsg(learnedMsgEl, String(err), "err");
+            }
+          });
+          row.append(pair, del);
+          return row;
+        }));
+        if (!items.length) {
+          learnedListEl.innerHTML = '<div class="dict-empty">Nothing learned yet.</div>';
+        }
+      } catch (err) {
+        setMsg(learnedMsgEl, String(err), "err");
+      }
+    }
+
+    learnWordsEl.addEventListener("change", async () => {
+      try {
+        const enabled = await invoke("set_learn_words", { enabled: learnWordsEl.checked });
+        setMsg(
+          learnedMsgEl,
+          enabled
+            ? "DictaFlow will learn from your fixes."
+            : "DictaFlow won't learn new words. The ones below still apply.",
+          "ok",
+        );
+      } catch (err) {
+        learnWordsEl.checked = !learnWordsEl.checked;
+        setMsg(learnedMsgEl, String(err), "err");
+      }
+    });
+
     function loadVocabularyPanel() {
       loadVocabWords();
+      loadLearned();
       loadDictionary();
     }
 
@@ -620,6 +680,7 @@
         setModelDownloadUi(true, 0, `Download failed: ${e.payload || "unknown error"}`, true);
       }));
       track(tauri.event.listen("cleanup_status", (e) => showCleanupStatus(e.payload)));
+      track(tauri.event.listen("learned_changed", loadLearned));
       window.addEventListener("beforeunload", () => {
         for (const un of unlistens) {
           try { un(); } catch (_) {}
@@ -878,6 +939,29 @@
       } catch (err) {
         saveRecordingsEl.checked = !saveRecordingsEl.checked;
         setMsg(afterMsgEl, String(err), "err");
+      }
+    });
+
+    // Automatic update checks (hidden where the app doesn't update itself)
+    const updateChecksEl = document.getElementById("updateChecks");
+    invoke("get_update_checks")
+      .then((enabled) => {
+        document.getElementById("updateChecksRow").hidden = enabled === null;
+        updateChecksEl.checked = !!enabled;
+      })
+      .catch(console.error);
+    updateChecksEl.addEventListener("change", async () => {
+      try {
+        await invoke("set_update_checks", { enabled: updateChecksEl.checked });
+        setLoginMessage(
+          updateChecksEl.checked
+            ? "DictaFlow will look for updates."
+            : "Update checks are off. You can still check from the menu bar.",
+          "ok"
+        );
+      } catch (err) {
+        updateChecksEl.checked = !updateChecksEl.checked;
+        setLoginMessage(String(err), "err");
       }
     });
 
