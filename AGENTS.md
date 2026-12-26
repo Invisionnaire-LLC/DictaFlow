@@ -141,7 +141,7 @@ Desde `src-tauri/`:
 ```bash
 cargo fmt --check
 cargo check
-cargo clippy --all-targets -- -D warnings   # CI trata warnings como errores
+cargo clippy --all-targets -- -D warnings   # los warnings cuentan como errores
 cargo test                                  # ~140 tests; nunca tocan los datos reales
 cargo tauri build                    # produce el .app
 ```

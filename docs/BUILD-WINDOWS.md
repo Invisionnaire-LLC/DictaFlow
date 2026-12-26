@@ -3,7 +3,7 @@
 Guía para compilar los instaladores de Windows (`.msi` / `.exe`) desde cero.
 
 > **Clave:** la GPU NVIDIA solo hace falta para **correr** el build CUDA, **no para compilarlo**.
-> `nvcc` compila sin GPU presente. Por eso un runner de CI sin GPU (o una VM sin
+> `nvcc` compila sin GPU presente. Por eso una máquina sin GPU (o una VM sin
 > passthrough) puede generar el binario perfectamente.
 
 Requisitos de plataforma: **Windows 10/11 x86_64**. (No funciona en Windows ARM —
@@ -91,7 +91,7 @@ el CUDA Toolkit instalado**, el app arranca y truena buscando:
 
 (`cudart` suele ir enlazado estático en whisper.cpp, por eso normalmente solo faltan esas
 dos.) La **versión de las DLLs debe coincidir con la versión de CUDA con que se compiló**
-(el workflow usa CUDA **12.5.1** → cuBLAS `12.5.3.2`).
+(los builds de 1.0.0 usaron CUDA **12.5.1** → cuBLAS `12.5.3.2`).
 
 ### Fix rápido (dárselas al usuario)
 Copiar las 2 DLLs **junto al `dictaflow.exe`** instalado (p. ej. `C:\Program Files\DictaFlow\`).
@@ -120,7 +120,7 @@ NVIDIA. En `src-tauri/tauri.conf.json`, añade las DLLs como recursos del bundle
 }
 ```
 
-…y en el workflow de Windows, un paso que copie las DLLs del CUDA Toolkit a `src-tauri/cuda/`
+…y añade al build de Windows un paso que copie las DLLs del CUDA Toolkit a `src-tauri/cuda/`
 antes de `cargo tauri build`. Así quedan al lado del `.exe` dentro del paquete.
 
 ---
@@ -145,9 +145,11 @@ Así no necesita CUDA Toolkit para compilar ni GPU para correr (transcribe más 
 
 ---
 
-## CI alternativo
+## Dónde se compila
 
-El repo incluye `.github/workflows/windows-build.yml` (`workflow_dispatch`) que hace
-exactamente esto en un runner Windows (instala CUDA Toolkit, compila, sube el
-`.msi`/`.exe` como artefacto). Útil si no quieres mantener una build box propia. Ojo: en
-repos privados consume minutos de Actions (Windows = 2x).
+Solo en máquinas propias, nunca en GitHub. Los pasos que usaba el antiguo build automático (CUDA 12.5.1,
+integración con Visual Studio, LLVM) siguen en la historia del repo:
+
+```bash
+git show v1.0.1:.github/workflows/windows-build.yml
+```

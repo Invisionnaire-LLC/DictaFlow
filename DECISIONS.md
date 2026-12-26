@@ -119,11 +119,9 @@ loaded, and macOS frees the memory anyway. *By: default.*
 **Library and Rust versions are pinned**, so a new release can't break the build overnight.
 *By: Adrian.*
 
-**Nothing runs on GitHub when code is pushed.** The macOS CI workflow is switched off there; its file
-stays in case it's wanted again. Run the format check, clippy and tests locally before committing.
-*By: Adrian.*
-
-**The advisory check runs weekly**, or by hand, and never on a push. *By: default.*
+**Nothing is built, checked or stored on GitHub.** It holds the code and release pages with notes and a
+link. GitHub Actions is switched off for the repository, and its workflow files are gone. Builds and
+checks run on our own machines: run the format check, clippy and tests before committing. *By: Adrian.*
 
 **Tauri 2.13 was its own change**, tested apart from the bug fixes, because it replaces the window,
 tray and web view code. Library updates must work with the pinned Rust version:

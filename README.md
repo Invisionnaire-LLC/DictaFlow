@@ -237,7 +237,7 @@ In `src-tauri`:
 |---------|--------------|
 | `cargo run` | Runs DictaFlow from the repo. |
 | `cargo test` | The unit tests: audio DSP, cleanup rules, dictionary, paste checks, history, settings. |
-| `cargo clippy --all-targets -- -D warnings` | The lint CI runs, along with `cargo fmt --check`. |
+| `cargo clippy --all-targets -- -D warnings` | The lint, along with `cargo fmt --check`. Both must pass before a commit. |
 | `cargo tauri build --bundles app` | Builds `DictaFlow.app` (needs `cargo install tauri-cli --version "^2.0"`). |
 | `../scripts/release-macos.sh` | A signed (and, with Developer ID, notarized) release build. |
 | `../scripts/release.sh --test-build` | The build a release would use, tested and started once. Publishes nothing. |
