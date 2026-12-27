@@ -125,6 +125,9 @@ pub struct Settings {
     /// Transcription backend: "local" (offline Whisper, default), "groq", or "openai".
     #[serde(default)]
     pub transcription_backend: Option<String>,
+    /// The local speech model, by file name (None = the default).
+    #[serde(default)]
+    pub speech_model: Option<String>,
     /// Legacy field — migrated to Keychain on macOS; never written on save.
     #[cfg_attr(target_os = "macos", serde(default, skip_serializing))]
     #[cfg_attr(not(target_os = "macos"), serde(default))]

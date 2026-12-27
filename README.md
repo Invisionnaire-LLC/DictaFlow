@@ -106,16 +106,16 @@ Paste at the cursor ──▶ saved to History
 ```
 
 - **Transcription** runs [whisper.cpp](https://github.com/ggerganov/whisper.cpp)
-  through `whisper-rs`, with the `large-v3-turbo` model (about 1.5 GB). It
-  downloads once on first launch; the HUD shows the progress.
+  through `whisper-rs`, with a compact `large-v3-turbo` model (874 MB). It
+  downloads once on first launch; the HUD shows the progress. The full-size
+  model (1.6 GB) is in Settings → Models.
 - **Live preview** only ever transcribes the last couple of seconds, so it
   costs the same at second 50 as at second 5, and it stops the moment you
   release the key so the final transcription never waits behind it.
-- **Pasting** first tries to insert the text directly through Accessibility,
-  then falls back to the clipboard and ⌘V. It checks whether the text
-  actually landed, and only then puts your old clipboard back. Terminals
-  always get plain ⌘V, since they can't be checked and anything else would
-  paste twice.
+- **Pasting** uses the clipboard and ⌘V. It checks whether the text actually
+  landed, and only then puts your old clipboard back. If the text clearly
+  didn't land, it types it instead. Terminals only ever get ⌘V, since they
+  can't be checked and typing as well could enter the text twice.
 - **The clipboard stays private.** Dictations are marked so that clipboard
   managers and your other devices skip them, and one that's left there for you
   to paste is cleared after five minutes.
@@ -290,7 +290,6 @@ macOS signing and permissions pitfalls, settings format, and project rules.
 ## What's next
 
 - **Real testing on Windows and Linux.**
-- **Faster live preview** by reusing Whisper's working memory between passes.
 - **Longer dictations** than 60 seconds.
 
 ## License

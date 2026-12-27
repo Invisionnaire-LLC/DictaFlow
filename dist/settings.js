@@ -662,58 +662,11 @@
       invoke("open_microphone_settings").catch(() => {});
     });
 
-    const modelDownloadCard = document.getElementById("modelDownloadCard");
-    const modelDownloadBar = document.getElementById("modelDownloadBar");
-    const modelDownloadMeta = document.getElementById("modelDownloadMeta");
-    const modelDownloadRetry = document.getElementById("modelDownloadRetry");
-
-    function setModelDownloadUi(active, pct = 0, message = "", canRetry = false) {
-      modelDownloadCard.hidden = !active;
-      modelDownloadBar.style.width = `${Math.max(0, Math.min(100, pct))}%`;
-      modelDownloadMeta.textContent = message || `${pct}%`;
-      modelDownloadRetry.hidden = !canRetry;
-    }
-
-    async function refreshModelDownloadStatus() {
-      try {
-        const status = await invoke("get_whisper_model_status");
-        if (status === "ready" || status === "not_needed") {
-          setModelDownloadUi(false);
-        } else if (status === "downloading") {
-          setModelDownloadUi(true, 0, "Downloading…");
-        } else {
-          setModelDownloadUi(true, 0, "The speech model is not downloaded yet.", true);
-        }
-      } catch (_) {}
-    }
-    refreshModelDownloadStatus();
-
-    modelDownloadRetry.addEventListener("click", async () => {
-      setModelDownloadUi(true, 0, "Starting download…");
-      try {
-        await invoke("retry_model_download");
-      } catch (err) {
-        setModelDownloadUi(true, 0, `Download failed: ${err}`, true);
-      }
-    });
-
     if (tauri.event?.listen) {
       // Track unlisten handles so re-opening Settings doesn't stack duplicate listeners.
       const unlistens = [];
       const track = (p) => p.then((un) => unlistens.push(un)).catch(() => {});
-      track(tauri.event.listen("model_download_start", () => {
-        setModelDownloadUi(true, 0, "Starting download…");
-      }));
-      track(tauri.event.listen("model_download_progress", (e) => {
-        const pct = Number(e.payload) || 0;
-        setModelDownloadUi(true, pct, `Downloading speech model… ${pct}%`);
-      }));
-      track(tauri.event.listen("model_download_complete", () => {
-        setModelDownloadUi(false);
-      }));
-      track(tauri.event.listen("model_download_failed", (e) => {
-        setModelDownloadUi(true, 0, `Download failed: ${e.payload || "unknown error"}`, true);
-      }));
+      track(tauri.event.listen("speech_model", (e) => showSpeechModel(e.payload)));
       track(tauri.event.listen("cleanup_status", (e) => showCleanupStatus(e.payload)));
       track(tauri.event.listen("learned_changed", loadLearned));
       track(tauri.event.listen("show_panel", (e) => showPanel(e.payload)));
@@ -797,6 +750,7 @@
     const asrLanguageEl = document.getElementById("asrLanguage");
     const asrTranslateEl = document.getElementById("asrTranslate");
     const asrBackendEl = document.getElementById("asrBackend");
+    const asrLocalFieldsEl = document.getElementById("asrLocalFields");
     const asrCloudFieldsEl = document.getElementById("asrCloudFields");
     const asrApiKeyEl = document.getElementById("asrApiKey");
     const asrModelEl = document.getElementById("asrModel");
@@ -852,6 +806,7 @@
 
     function refreshAsrFields() {
       const cloud = asrIsCloud();
+      asrLocalFieldsEl.style.display = cloud ? "none" : "block";
       asrCloudFieldsEl.style.display = cloud ? "block" : "none";
       if (cloud) {
         populateAsrModels(asrBackendEl.value, asrModelEl.value);
@@ -908,8 +863,8 @@
             : `Using ${backend} API. Audio will be sent to the cloud on each dictation.`,
           "ok"
         );
-        // Cloud doesn't use the local model, so don't keep offering its download.
-        if (backend !== "local") setModelDownloadUi(false);
+        // Groq and OpenAI don't use the local model, so its download is no longer offered.
+        refreshSpeechModel();
         // Reload from the backend so state reflects what was actually stored
         // (confirmed model, key field cleared, has_key refreshed).
         await loadAsrConfig();
@@ -918,6 +873,55 @@
         updateAsrSaveState();
       }
     });
+
+    // --- Local speech model ---
+
+    const speechModelEl = document.getElementById("speechModel");
+    const modelDownloadCard = document.getElementById("modelDownloadCard");
+    const modelDownloadIntro = document.getElementById("modelDownloadIntro");
+    const modelDownloadBar = document.getElementById("modelDownloadBar");
+    const modelDownloadMeta = document.getElementById("modelDownloadMeta");
+    const modelDownloadRetry = document.getElementById("modelDownloadRetry");
+    let speechModelInUse; // undefined until the first status arrives
+
+    function showSpeechModel({ models, chosen, in_use: inUse, progress }) {
+      if (!speechModelEl.options.length) {
+        models.forEach((m, i) => {
+          speechModelEl.add(new Option(`${m.name} — ${m.size}${i === 0 ? " (default)" : ""}`, m.file));
+        });
+      }
+      speechModelEl.value = chosen;
+      const model = models.find((m) => m.file === chosen);
+
+      const percent = progress.percent || 0;
+      modelDownloadCard.hidden = progress.state === "idle";
+      modelDownloadIntro.textContent = inUse
+        ? `Dictation keeps using the model you have until this one (${model.size}) is ready.`
+        : `The speech model (${model.size}) downloads once. Dictation works after that.`;
+      modelDownloadBar.style.width = `${percent}%`;
+      modelDownloadMeta.textContent = progress.message || `Downloading… ${percent}%`;
+      modelDownloadRetry.hidden = progress.state !== "failed";
+
+      // Say when a switch is done, but not just because Settings was opened.
+      if (speechModelInUse !== undefined && inUse !== speechModelInUse && inUse === chosen) {
+        setAsrMessage(`Now using the ${model.name.toLowerCase()} speech model.`, "ok");
+      }
+      speechModelInUse = inUse;
+    }
+
+    const refreshSpeechModel = () => invoke("get_speech_model").then(showSpeechModel).catch(console.error);
+    refreshSpeechModel();
+
+    speechModelEl.addEventListener("change", async () => {
+      setAsrMessage();
+      try {
+        showSpeechModel(await invoke("set_speech_model", { file: speechModelEl.value }));
+      } catch (err) {
+        setAsrMessage(String(err), "err");
+        refreshSpeechModel();
+      }
+    });
+    modelDownloadRetry.addEventListener("click", () => invoke("retry_model_download"));
 
     // Language (applies to local + cloud, saves instantly)
     async function loadAsrLanguage() {

@@ -4,7 +4,8 @@
   "version": "1.0.2",
   "identifier": "com.invisionnaire.dictaflow",
   "build": {
-    "frontendDist": "../dist"
+    "frontendDist": "../dist",
+    "removeUnusedCommands": true
   },
   "app": {
     "withGlobalTauri": true,

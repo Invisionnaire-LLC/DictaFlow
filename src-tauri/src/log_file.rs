@@ -5,7 +5,8 @@ use std::io::{self, Write};
 use std::path::PathBuf;
 use std::sync::Mutex;
 
-use tracing_subscriber::EnvFilter;
+use tracing::Level;
+use tracing_subscriber::{filter::Targets, fmt, prelude::*};
 
 /// A bigger log is cut down to its newest `KEEP_BYTES`.
 const MAX_BYTES: u64 = 1024 * 1024;
@@ -13,12 +14,21 @@ const KEEP_BYTES: usize = 512 * 1024;
 
 /// Log to `app.log`, or to the terminal if it can't be opened.
 pub fn init() {
-    let filter =
-        EnvFilter::try_from_default_env().unwrap_or_else(|_| "info,dictaflow=debug".into());
-    let log = tracing_subscriber::fmt().with_env_filter(filter);
+    let filter = std::env::var("RUST_LOG")
+        .ok()
+        .and_then(|rules| rules.parse().ok())
+        .unwrap_or_else(|| {
+            Targets::new()
+                .with_default(Level::INFO)
+                .with_target("dictaflow", Level::DEBUG)
+        });
+    let log = tracing_subscriber::registry().with(filter);
     match path().and_then(|path| LogFile::open(path).ok()) {
-        Some(file) => log.with_writer(Mutex::new(file)).with_ansi(false).init(),
-        None => log.init(),
+        Some(file) => {
+            let file = fmt::layer().with_writer(Mutex::new(file)).with_ansi(false);
+            log.with(file).init();
+        }
+        None => log.with(fmt::layer()).init(),
     }
 }
 

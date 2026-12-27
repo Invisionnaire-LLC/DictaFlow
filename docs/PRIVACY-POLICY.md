@@ -27,7 +27,7 @@ It may store the following:
 | Data | Purpose |
 |------|---------|
 | Settings (hotkey, HUD, language mode) | Your preferences |
-| Whisper model (~1.5 GB) | Offline speech recognition |
+| Whisper model (874 MB, or 1.6 GB if you choose the full-size one) | Offline speech recognition |
 | Vocabulary | Words and corrections you add, and words learned from your fixes |
 | Dictation history | Past transcriptions (local search), up to the last 500 |
 | Recordings | Audio of dictations that failed to transcribe, kept so you can retry them, or of every dictation if you turn that on in Settings (`recordings/`). Deleted with the history entry, or when you turn that off |
@@ -82,7 +82,7 @@ Settings asks you before it uses either one, and shows a notice for as long as y
 
 ## Downloading the speech model
 
-The first time it starts, DictaFlow downloads the Whisper speech model (about 1.5 GB) from [Hugging Face](https://huggingface.co/privacy). The request contains nothing about you or your dictations. As with any website, Hugging Face can see your IP address.
+The first time it starts, DictaFlow downloads the Whisper speech model (874 MB, or 1.6 GB if you choose the full-size one) from [Hugging Face](https://huggingface.co/privacy). The request contains nothing about you or your dictations. As with any website, Hugging Face can see your IP address.
 
 On a Windows PC without Microsoft's WebView2, the installer downloads it from Microsoft.
 

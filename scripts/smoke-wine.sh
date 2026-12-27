@@ -10,7 +10,8 @@
 set -euo pipefail
 
 SETUP="$(realpath "${1:?give the path of the installer}")"
-MODEL="${MODEL:-/srv/dictaflow/work/models/ggml-large-v3-turbo.bin}"
+MODEL="${MODEL:-/srv/dictaflow/work/models/ggml-large-v3-turbo-q8_0.bin}"
+[[ -f "$MODEL" ]] || { echo "SMOKE FAILED: the speech model is not at $MODEL" >&2; exit 1; }
 BASE=/srv/dictaflow/wine
 TEMP="$(mktemp -d /srv/dictaflow/smoke-wine.XXXXXX)"
 export DISPLAY=:96 WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml=" LANG=C.UTF-8

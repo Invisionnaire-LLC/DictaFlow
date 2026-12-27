@@ -7,7 +7,7 @@
 set -euo pipefail
 
 APP="${1:?give the path of the AppImage}"
-MODEL="${MODEL:-/work/models/ggml-large-v3-turbo.bin}"
+MODEL="${MODEL:-/work/models/ggml-large-v3-turbo-q8_0.bin}"
 TEMP="$(mktemp -d /tmp/dictaflow-smoke.XXXXXX)"
 DATA="$TEMP/.local/share/DictaFlow"
 LOG="$DATA/logs/app.log"
@@ -29,6 +29,7 @@ fail() {
   exit 1
 }
 
+[[ -f "$MODEL" ]] || fail "the speech model is not at $MODEL"
 mkdir -p "$DATA/models" "$TEMP/run"
 chmod 700 "$TEMP/run"
 ln -s "$MODEL" "$DATA/models/"

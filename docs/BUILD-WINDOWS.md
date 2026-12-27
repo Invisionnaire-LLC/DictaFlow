@@ -31,4 +31,4 @@ cd DictaFlow\src-tauri
 cargo run
 ```
 
-The Whisper model (about 1.5 GB) is not in the installer. The app downloads it the first time it opens.
+The Whisper model (874 MB) is not in the installer. The app downloads it the first time it opens.

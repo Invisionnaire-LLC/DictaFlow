@@ -561,14 +561,12 @@
 
         <div id="modelDownloadCard" class="card" hidden>
           <div class="card-title">Speech model</div>
-          <p class="hint" style="margin-top:0;margin-bottom:8px">
-            Whisper large-v3-turbo (~1.5 GB) downloads once on first launch. Dictation works after this finishes.
-          </p>
+          <p id="modelDownloadIntro" class="hint" style="margin-top:0;margin-bottom:8px"></p>
           <div class="progress-track" aria-hidden="true">
             <div id="modelDownloadBar" class="progress-fill"></div>
           </div>
-          <p id="modelDownloadMeta" class="download-meta">Starting…</p>
-          <button id="modelDownloadRetry" class="primary" type="button" style="margin-top:12px" hidden>Retry download</button>
+          <p id="modelDownloadMeta" class="download-meta"></p>
+          <button id="modelDownloadRetry" class="primary" type="button" style="margin-top:12px" hidden>Try again</button>
         </div>
 
         <div class="card">
@@ -594,6 +592,16 @@
             </select>
           </div>
 
+          <div id="asrLocalFields">
+            <div class="field">
+              <label for="speechModel">Speech model</label>
+              <select id="speechModel" class="control"></select>
+            </div>
+            <p class="hint">
+              Compact gives nearly the same text and needs less memory. A model downloads the first time you choose it.
+            </p>
+          </div>
+
           <div id="asrCloudFields" style="display:none">
             <div class="field">
               <label for="asrApiKey">API key</label>
@@ -607,7 +615,7 @@
           </div>
 
           <p class="hint">
-            Local keeps your voice on this computer and needs no internet. Cloud backends send audio to a third party — faster and they free up ~1.5&nbsp;GB of RAM, but require an API key and internet.
+            Local keeps your voice on this computer and needs no internet. Cloud backends send audio to a third party — faster and they free up about 1&nbsp;GB of RAM, but require an API key and internet.
           </p>
 
           <div id="asrMsg" class="msg"></div>

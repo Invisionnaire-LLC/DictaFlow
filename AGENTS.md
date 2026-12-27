@@ -13,22 +13,23 @@ Flujo de uso:
 1. Mantienes una hotkey global (default `Option + Space`).
 2. Hablas; el audio se graba con el micrófono.
 3. Se transcribe. Backend seleccionable (Settings → Transcription):
-   - **Local** (default): **Whisper** (`whisper-rs`, modelo `ggml-large-v3-turbo.bin`), offline.
+   - **Local** (default): **Whisper** (`whisper-rs`), offline. Modelo compacto por defecto
+     (`ggml-large-v3-turbo-q8_0.bin`); el completo (`ggml-large-v3-turbo.bin`) se elige en Settings.
    - **Cloud opcional**: **Groq** u **OpenAI** (`cloud_asr.rs`), API key en el Keychain.
    - Modos de idioma: auto / inglés / español / traducir‑a‑inglés (`LanguageMode`).
      Traducir solo funciona con Groq/OpenAI; con el modelo local actúa como auto.
 4. Se limpia el texto: primero reglas (`cleanup/rules.rs`), luego un LLM local de limpieza —
    **Ollama** (default, `gemma3:1b`) o **LM Studio**, seleccionable en Settings.
-5. Se **pega** el resultado donde empezó el dictado: insert por **Accessibility** (AXUIElement) con
-   fallback a **`Cmd+V` sintético** (`CGEvent`, `paste.rs`). En Windows y Linux, si ya hay otra
-   ventana al frente, solo se copia. Opción de **auto‑Enter** tras pegar, solo si la misma app o
-   ventana sigue al frente.
+5. Se **pega** el resultado donde empezó el dictado con **`Cmd+V` sintético** (`CGEvent`, `paste.rs`).
+   Leyendo el campo por **Accessibility** (AXUIElement) antes y después se comprueba que llegó; si no
+   llegó, se escribe tecla a tecla. En Windows y Linux, si ya hay otra ventana al frente, solo se
+   copia. Opción de **auto‑Enter** tras pegar, solo si la misma app o ventana sigue al frente.
 
 Es un **menu-bar agent**: `LSUIElement = true`, no aparece en el Dock. La versión está en `tauri.conf.json`.
 
 ### Permisos macOS que necesita
 - **Micrófono** (`NSMicrophoneUsageDescription`) — para grabar.
-- **Accessibility** (`kTCCServiceAccessibility`) — para pegar (AXUIElement + `Cmd+V` vía `CGEvent`).
+- **Accessibility** (`kTCCServiceAccessibility`) — para pegar (`Cmd+V` vía `CGEvent`) y comprobarlo (AXUIElement).
   En macOS 27.0–27.2 se llama "Device Control and Data Access" y desde 27.3 "System & App Protection
   Override": ahí el usuario añade la app con "+" y puede permitir solo algunas apps, y entonces
   `AXIsProcessTrusted()` dice que sí aunque ⌘V no llegue a las demás. Usa siempre `accessibility.rs`.
@@ -55,9 +56,10 @@ src-tauri/
     main.rs              Entry point, tray, HUD, comandos Tauri (invoke_handler)
     pipeline.rs          Flujo de dictado: hotkey → grabar → transcribir → limpiar → pegar + preview en vivo
     asr.rs               Backend Whisper local + vocabulary/initial_prompt
+    speech_model.rs      Modelos de voz locales: cuál está elegido, descargarlo y ponerlo en uso
     cloud_asr.rs         Backends cloud Groq/OpenAI (multipart) + cap de prompt por BYTES
     audio.rs             Captura de micrófono (16 kHz mono + DSP)
-    paste.rs             Paste: AX insert + Cmd+V (CGEvent) en main thread; detección de terminal
+    paste.rs             Paste: Cmd+V (CGEvent) en main thread y comprobación por AX; detección de terminal
     main_thread.rs       Helpers de ops de ventana en el main thread
     hud_cursor.rs        HUD que sigue el cursor (multi‑monitor)
     secrets.rs           API keys en el Keychain (Security framework) + migración
@@ -95,8 +97,8 @@ DECISIONS.md             Por qué la app funciona así; leer antes de cambiar un
 ### Comandos Tauri expuestos (`generate_handler!`)
 - Hotkey: `get_hotkey`, `check_hotkey`, `set_hotkey`
 - Transcripción: `get_transcription_config`, `set_transcription_config`,
-  `get_transcription_language`, `set_transcription_language`, `get_whisper_model_status`,
-  `retry_model_download`
+  `get_transcription_language`, `set_transcription_language`, `get_speech_model`,
+  `set_speech_model`, `retry_model_download`
 - Vocabulario/diccionario: `get_vocabulary`, `set_vocabulary`, `list_dictionary`,
   `add_dictionary_entry`, `delete_dictionary_entry`, `get_learn_words`, `set_learn_words`,
   `list_learned`, `delete_learned`, `undo_learned` (macOS, botón Undo de la pastilla)
@@ -128,6 +130,7 @@ DECISIONS.md             Por qué la app funciona así; leer antes de cambiar un
   "lmstudio_base_url": "http://localhost:1234/v1",
   "transcription_backend": "local",      // "local" | "groq" | "openai"
   "transcription_model": null,           // override del modelo cloud
+  "speech_model": null,                  // archivo del modelo local (null = el default)
   "transcription_language": "auto",      // "auto" | "en" | "es" | "translate_en"
   "auto_submit": false,
   "save_recordings": false,              // true = guardar el audio de cada dictado (si no, solo los fallidos)

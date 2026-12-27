@@ -166,29 +166,15 @@ fn paste_on_main(app: &AppHandle, text: &str, target_pid: Target) -> Result<Past
     macos::ensure_target_active(target_pid);
 
     let before = macos::read_focused_text(target_pid);
-    let field_unreadable = before.is_none();
-    // Terminals accept ⌘V reliably but their AX text can't be verified, so
-    // running AX insert and/or the typing fallback paints the text twice.
+    // Terminals accept ⌘V reliably but their AX text can't be verified, so the
+    // typing fallback would paint the text twice.
     let is_terminal =
         macos::target_bundle_id(target_pid).is_some_and(|id| macos::is_terminal_bundle_id(&id));
     // Not which app it is: the log shouldn't tell where the user dictates.
     tracing::debug!(
         "paste target: terminal={is_terminal} field_readable={}",
-        !field_unreadable
+        before.is_some()
     );
-
-    // Only use AX insert when the field is readable (Cursor, Notes, etc.).
-    // Electron apps (Telegram, Slack) often report AX success without inserting,
-    // which blocks the clipboard fallback. Never stop on Unverified for those.
-    if !field_unreadable
-        && !is_terminal
-        && macos::try_ax_insert_text(text, target_pid)
-        && macos::measure_paste_outcome(text, before.as_deref(), target_pid)
-            == PasteOutcome::Confirmed
-    {
-        tracing::info!("paste via accessibility insert ({})", text.len());
-        return Ok(PasteOutcome::Confirmed);
-    }
 
     let board = pasteboard::general();
     let previous = pasteboard::Snapshot::take(board);
@@ -433,11 +419,6 @@ mod macos {
             attribute: CFStringRef,
             parameter: CFTypeRef,
             value: *mut CFTypeRef,
-        ) -> i32;
-        fn AXUIElementSetAttributeValue(
-            element: *mut c_void,
-            attribute: CFStringRef,
-            value: CFTypeRef,
         ) -> i32;
         fn AXValueCreate(type_: u32, value: *const c_void) -> *mut c_void;
         fn AXUIElementSetMessagingTimeout(element: *mut c_void, seconds: f32) -> i32;
@@ -684,27 +665,6 @@ mod macos {
         thread::sleep(Duration::from_millis(80));
         let after = read_focused_text(target_pid);
         classify_paste_result(expected, before, after.as_deref())
-    }
-
-    pub fn try_ax_insert_text(text: &str, target_pid: Option<i32>) -> bool {
-        if text.is_empty() {
-            return false;
-        }
-
-        let Some(focused) = focused_element(target_pid) else {
-            return false;
-        };
-
-        let text_cf = CFString::new(text);
-
-        unsafe {
-            let selected_attr = CFString::new("AXSelectedText");
-            AXUIElementSetAttributeValue(
-                focused.as_ptr(),
-                selected_attr.as_concrete_TypeRef() as CFStringRef,
-                text_cf.as_concrete_TypeRef() as CFTypeRef,
-            ) == AX_ERROR_SUCCESS
-        }
     }
 
     pub fn type_text_directly(text: &str) -> Result<()> {

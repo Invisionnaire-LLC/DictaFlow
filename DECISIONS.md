@@ -71,9 +71,23 @@ command: "the new line of shoes", "came to a full stop". *By: default.*
 
 ### Speech and live preview
 
+**The default speech model is a compressed version of the one we had**, 874 MB instead of 1.6 GB. On
+100 recordings, half English and half Spanish, both got about 105 words wrong, and 99 came out the
+same. It uses 40% less memory and takes about 10 ms longer. Settings still offers the full-size one,
+and no downloaded model is ever deleted. *By: Adrian, 2026-12-26.*
+
+**While the chosen model downloads, dictation uses another one that is already on the computer.** The
+pill shows the download only when there is none. *By: default, 2026-12-26.*
+
 **Previews use a shorter Whisper window (512, not 256).** 512 makes a preview pass much faster with
 nearly the same text. 256 got words wrong and turned Spanish into English. The final text always
 uses the full window. *By: default.*
+
+**Every Whisper pass starts with new working memory.** Keeping it for the next pass saves only 10 to
+20 ms and takes 100 MB. It also made previews detect the language in their shorter window, and about
+one in ten changed. *By: default, 2026-12-26.*
+
+**Previews aren't logged.** They were two thirds of the log. *By: Adrian, 2026-12-26.*
 
 **In Auto, the final pass reuses the language the previews detected**, but only when at least two
 previews found one and none disagreed. It saves about 200 ms. Retrying from History detects the
@@ -83,9 +97,9 @@ language again. *By: default.*
 speech heard", and the log records how loud they were. Change the threshold once those logs show it
 is wrong. *By: default.*
 
-**The speech model is pinned to one exact file** and checked by SHA-256 while downloading. It isn't
-checked at every launch, because hashing 1.5 GB is slow. A failed download starts over instead of
-resuming, and gives up after 30 seconds of silence from the server. *By: default.*
+**Each speech model is pinned to one exact file** and checked by SHA-256 while downloading. It isn't
+checked at every launch, because hashing a file that large is slow. A failed download starts over
+instead of resuming, and gives up after 30 seconds of silence from the server. *By: default.*
 
 **Translate is offered only with Groq or OpenAI.** OpenAI didn't train the local model
 (large-v3-turbo) to translate, so it returns the original language. With the local engine, a saved
@@ -143,6 +157,9 @@ front.** Otherwise the pill says "Not sent". Most apps never confirm a paste, so
 still counts. On Wayland desktops that don't tell which window is in front, Enter is never pressed.
 *By: Adrian, as part of the security check; how it works by default, 2026-12-26.*
 
+**Text is always pasted with ⌘V.** Inserting it through Accessibility used to come first. That worked
+once in 1,090 pastes and made one in four slower by about 80 ms. *By: Adrian, 2026-12-26.*
+
 **The old clipboard comes back only after a confirmed paste**, with images, files and formatting.
 Otherwise the transcript stays there to paste by hand. Anything copied during the paste is kept.
 Over 256 MB or 2 seconds, only the text is saved. *By: default.*
@@ -177,6 +194,11 @@ loaded, and macOS frees the memory anyway. *By: default.*
 **Nothing is built, checked or stored on GitHub.** It holds the code and release pages with notes and a
 link. GitHub Actions is switched off for the repository, and its workflow files are gone. Builds and
 checks run on our own machines: run the format check, clippy and tests before committing. *By: Adrian.*
+
+**The app is compiled for size, without library parts it doesn't use.** The program went from 10.7 to
+6.3 MB. Whisper is still compiled for speed. A release build also drops the Tauri commands that pages
+aren't allowed to use, so a page that needs another one must also get it in
+`capabilities/default.json`. *By: Adrian, 2026-12-26.*
 
 **Tauri 2.13 was its own change**, tested apart from the bug fixes, because it replaces the window,
 tray and web view code. Library updates must work with the pinned Rust version:

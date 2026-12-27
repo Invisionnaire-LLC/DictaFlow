@@ -1,29 +1,18 @@
-//! Local transcription with whisper.cpp (via `whisper-rs`), plus model download
-//! and the custom-vocabulary prompt. Building needs CMake and libclang.
+//! Local transcription with whisper.cpp (via `whisper-rs`), plus the custom-vocabulary
+//! prompt. Building needs CMake and libclang.
 
 use std::ffi::c_void;
 use std::fs;
-use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
 
 use anyhow::{anyhow, Context, Result};
 use parking_lot::Mutex;
-use sha2::{Digest, Sha256};
 use whisper_rs::{FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters};
 
 use crate::settings::LanguageMode;
-
-pub const MODEL_FILENAME: &str = "ggml-large-v3-turbo.bin";
-/// Pinned to a commit, so the file behind the URL can't change under us.
-pub const MODEL_URL: &str = "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-large-v3-turbo.bin";
-pub const EXPECTED_BYTES: u64 = 1_624_555_275;
-/// Checked while downloading only; hashing 1.5 GB on every launch would be too slow.
-const MODEL_SHA256: &str = "1fc70f774d38eb169993ac391eea357ef47c88757ef72ee5943879b7e8e2bc69";
-/// Give up when the server sends nothing for this long.
-const DOWNLOAD_STALL_TIMEOUT: Duration = Duration::from_secs(30);
+use crate::speech_model::SpeechModel;
 
 pub const VOCAB_FILENAME: &str = "vocabulary.txt";
 
@@ -62,10 +51,11 @@ impl PreviewLanguages {
 
 pub struct Transcriber {
     ctx: Mutex<WhisperContext>,
+    pub model: &'static SpeechModel,
 }
 
 impl Transcriber {
-    pub fn new(model_path: &Path) -> Result<Self> {
+    pub fn new(model: &'static SpeechModel) -> Result<Self> {
         let mut params = WhisperContextParameters::default();
         params.use_gpu(true).flash_attn(true);
         tracing::info!(
@@ -75,7 +65,8 @@ impl Transcriber {
             params.flash_attn
         );
         let ctx = WhisperContext::new_with_params(
-            model_path
+            model
+                .path()?
                 .to_str()
                 .ok_or_else(|| anyhow!("model path not utf-8"))?,
             params,
@@ -83,6 +74,7 @@ impl Transcriber {
         .context("whisper context init")?;
         Ok(Transcriber {
             ctx: Mutex::new(ctx),
+            model,
         })
     }
 
@@ -90,7 +82,7 @@ impl Transcriber {
     pub fn prewarm(&self) -> Result<()> {
         let silent = vec![0.0_f32; 16_000];
         // Silence transcribes to nothing; that's success here, not an error.
-        self.transcribe_inner(&silent, false, None, LanguageMode::Auto, None)
+        self.transcribe_inner(&silent, None, LanguageMode::Auto, None)
             .map(|_| ())
     }
 
@@ -102,10 +94,17 @@ impl Transcriber {
         lang: LanguageMode,
         known_language: Option<&'static str>,
     ) -> Result<String> {
-        Ok(self
-            .transcribe_inner(samples, true, None, lang, known_language)?
-            .map(|pass| pass.text)
-            .unwrap_or_default())
+        let start = std::time::Instant::now();
+        let pass = self.transcribe_inner(samples, None, lang, known_language)?;
+        let elapsed = start.elapsed();
+        let audio_secs = samples.len() as f32 / 16_000.0;
+        tracing::info!(
+            "transcribed {:.2}s audio in {}ms (rtf={:.2}x)",
+            audio_secs,
+            elapsed.as_millis(),
+            audio_secs / elapsed.as_secs_f32()
+        );
+        Ok(pass.map(|pass| pass.text).unwrap_or_default())
     }
 
     /// Live preview pass — only the most recent audio tail to keep latency bounded.
@@ -130,7 +129,7 @@ impl Transcriber {
         if !tail_has_speech(tail) {
             return Ok(None);
         }
-        self.transcribe_inner(tail, false, Some(cancel.clone()), lang, None)
+        self.transcribe_inner(tail, Some(cancel.clone()), lang, None)
     }
 
     /// `preview_cancel` is `Some` for live-preview passes (abortable, tuned for
@@ -138,15 +137,14 @@ impl Transcriber {
     fn transcribe_inner(
         &self,
         samples: &[f32],
-        log_result: bool,
         preview_cancel: Option<Arc<AtomicBool>>,
         lang: LanguageMode,
         known_language: Option<&'static str>,
     ) -> Result<Option<Preview>> {
         let live_preview = preview_cancel.is_some();
-        let start = std::time::Instant::now();
-        let audio_secs = samples.len() as f32 / 16_000.0;
         let ctx = self.ctx.lock();
+        // New on purpose. Keeping it saves only 10 to 20 ms, and whisper.cpp would then
+        // detect the language in the window of the pass before.
         let mut state = ctx.create_state().context("whisper state")?;
 
         let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
@@ -209,29 +207,9 @@ impl Transcriber {
             let text = seg.to_str().context("segment text")?;
             out.push_str(text);
         }
-        let elapsed = start.elapsed();
-        let rtf = if elapsed.as_secs_f32() > 0.0 {
-            audio_secs / elapsed.as_secs_f32()
-        } else {
-            0.0
-        };
         let trimmed = out.trim().to_string();
         if live_preview && (trimmed.is_empty() || looks_like_partial_hallucination(&trimmed)) {
             return Ok(None);
-        }
-        if log_result {
-            tracing::info!(
-                "transcribed {:.2}s audio in {}ms (rtf={:.2}x)",
-                audio_secs,
-                elapsed.as_millis(),
-                rtf
-            );
-        } else {
-            tracing::debug!(
-                "partial transcribed {:.2}s audio in {}ms",
-                audio_secs,
-                elapsed.as_millis()
-            );
         }
         Ok(if trimmed.is_empty() {
             None
@@ -306,14 +284,6 @@ fn num_cpus() -> i32 {
         .min(8)
 }
 
-pub fn model_path() -> Result<PathBuf> {
-    let dir = crate::fs_util::app_dir()
-        .ok_or_else(|| anyhow!("no app data dir"))?
-        .join("models");
-    fs::create_dir_all(&dir).ok();
-    Ok(dir.join(MODEL_FILENAME))
-}
-
 fn vocabulary_path() -> Option<PathBuf> {
     Some(crate::fs_util::app_dir()?.join(VOCAB_FILENAME))
 }
@@ -357,131 +327,6 @@ pub fn initial_prompt() -> String {
     }
 }
 
-pub fn is_model_downloaded() -> bool {
-    model_path()
-        .ok()
-        .filter(|path| path.exists())
-        .is_some_and(|path| validate_model_file(&path).is_ok())
-}
-
-pub fn validate_model_file(path: &Path) -> Result<()> {
-    let len = fs::metadata(path)
-        .with_context(|| format!("stat {}", path.display()))?
-        .len();
-    if len != EXPECTED_BYTES {
-        return Err(anyhow!(
-            "model size mismatch at {}: got {} bytes, expected {}",
-            path.display(),
-            len,
-            EXPECTED_BYTES
-        ));
-    }
-    Ok(())
-}
-
-pub fn download_model<F: FnMut(u64, u64)>(progress: F) -> Result<PathBuf> {
-    let dest = model_path()?;
-    if is_model_downloaded() {
-        return Ok(dest);
-    }
-    if dest.exists() {
-        tracing::warn!(
-            "removing invalid whisper model at {} before re-download",
-            dest.display()
-        );
-        let _ = fs::remove_file(&dest);
-    }
-    let tmp = dest.with_extension("bin.tmp");
-    if tmp.exists() {
-        let _ = fs::remove_file(&tmp);
-    }
-
-    tracing::info!("downloading whisper model to {}", dest.display());
-    let fetched = fetch_verified(
-        MODEL_URL,
-        &tmp,
-        EXPECTED_BYTES,
-        MODEL_SHA256,
-        DOWNLOAD_STALL_TIMEOUT,
-        progress,
-    );
-    if let Err(e) = fetched {
-        let _ = fs::remove_file(&tmp);
-        return Err(e);
-    }
-
-    validate_model_file(&tmp)?;
-    fs::rename(&tmp, &dest)?;
-    tracing::info!("whisper model ready: {} bytes", EXPECTED_BYTES);
-    Ok(dest)
-}
-
-/// Download `url` to `path`, hashing the bytes as they arrive. The caller deletes
-/// the file on error.
-fn fetch_verified<F: FnMut(u64, u64)>(
-    url: &str,
-    path: &Path,
-    expected_bytes: u64,
-    expected_sha256: &str,
-    stall_timeout: Duration,
-    mut progress: F,
-) -> Result<()> {
-    // reqwest's blocking client restarts this timeout on every body read, so it
-    // limits silence, not the length of the download.
-    let client = reqwest::blocking::Client::builder()
-        .timeout(stall_timeout)
-        .build()?;
-    let mut resp = client
-        .get(url)
-        .send()
-        .context("could not reach the download server")?;
-    if !resp.status().is_success() {
-        return Err(anyhow!("download http status {}", resp.status()));
-    }
-    let total = resp.content_length().unwrap_or(expected_bytes);
-
-    let mut file = fs::File::create(path)?;
-    let mut hasher = Sha256::new();
-    let mut downloaded: u64 = 0;
-    let mut buf = [0u8; 1 << 16];
-    loop {
-        let n = std::io::Read::read(&mut resp, &mut buf)
-            .context("the connection stalled or was lost")?;
-        if n == 0 {
-            break;
-        }
-        file.write_all(&buf[..n])?;
-        hasher.update(&buf[..n]);
-        downloaded += n as u64;
-        progress(downloaded, total);
-    }
-    file.flush()?;
-    drop(file);
-
-    if downloaded != expected_bytes {
-        return Err(anyhow!(
-            "download incomplete: got {} bytes, expected {}",
-            downloaded,
-            expected_bytes
-        ));
-    }
-    if total != expected_bytes {
-        tracing::warn!(
-            "content-length was {} but expected {}; downloaded bytes matched expected size",
-            total,
-            expected_bytes
-        );
-    }
-
-    let sha256 = format!("{:x}", hasher.finalize());
-    if sha256 != expected_sha256 {
-        return Err(anyhow!(
-            "the downloaded file is not the expected model (SHA-256 {sha256})"
-        ));
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -508,48 +353,6 @@ mod tests {
         assert_eq!(agreed(&["es", "es"]), Some("es"));
         assert_eq!(agreed(&["en", "es"]), None);
         assert_eq!(agreed(&["es", "es", "en", "es"]), None);
-    }
-
-    /// Serve "hello world" once over HTTP, in three parts `pause` apart, and fetch it.
-    fn fetch_hello(name: &str, sha256: &str, pause: Duration, stall: Duration) -> Result<Vec<u8>> {
-        use std::io::Read;
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let url = format!("http://{}/model", listener.local_addr().unwrap());
-        std::thread::spawn(move || {
-            let (mut conn, _) = listener.accept().unwrap();
-            let _ = conn.read(&mut [0u8; 1024]);
-            let _ = conn.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 11\r\n\r\nhello");
-            for part in [" wo", "rld"] {
-                std::thread::sleep(pause);
-                let _ = conn.write_all(part.as_bytes());
-            }
-        });
-        let path = std::env::temp_dir().join(format!("df-fetch-{name}-{}", std::process::id()));
-        let result = fetch_verified(&url, &path, 11, sha256, stall, |_, _| {});
-        let bytes = fs::read(&path);
-        let _ = fs::remove_file(&path);
-        result?;
-        Ok(bytes?)
-    }
-
-    const HELLO_SHA256: &str = "b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9";
-
-    #[test]
-    fn download_accepts_only_the_expected_hash() {
-        let (pause, stall) = (Duration::ZERO, Duration::from_secs(10));
-        let good = fetch_hello("good", HELLO_SHA256, pause, stall);
-        assert_eq!(good.unwrap(), b"hello world");
-        let bad = fetch_hello("bad", MODEL_SHA256, pause, stall);
-        assert!(bad.unwrap_err().to_string().contains("SHA-256"));
-    }
-
-    #[test]
-    fn download_timeout_limits_silence_not_total_time() {
-        let pause = Duration::from_millis(600);
-        // 1.2 s in total, but never silent for 1 s.
-        assert!(fetch_hello("slow", HELLO_SHA256, pause, Duration::from_secs(1)).is_ok());
-        let stalled = fetch_hello("stalled", HELLO_SHA256, pause, Duration::from_millis(200));
-        assert!(stalled.unwrap_err().to_string().contains("stalled"));
     }
 
     #[test]

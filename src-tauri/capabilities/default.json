@@ -3,5 +3,5 @@
   "identifier": "default",
   "description": "All DictaFlow windows: invoke app commands and listen to backend events.",
   "windows": ["hud", "about", "settings", "history", "update"],
-  "permissions": ["core:default"]
+  "permissions": ["core:event:allow-listen", "core:event:allow-unlisten"]
 }

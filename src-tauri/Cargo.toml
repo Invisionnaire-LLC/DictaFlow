@@ -15,17 +15,18 @@ path = "src/main.rs"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = ["tray-icon", "macos-private-api", "image-png"] }
+# Without defaults, for a smaller app: they add runtime permissions and page compression.
+tauri = { version = "2", default-features = false, features = ["wry", "common-controls-v6", "x11", "dbus", "tray-icon", "macos-private-api"] }
 tauri-plugin-global-shortcut = "2"
 cpal = "0.15"
 hound = "3.5"
-arboard = "3"
+arboard = { version = "3", default-features = false }
 enigo = "0.2"
 anyhow = "1"
 tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tracing-subscriber = "0.3"
 parking_lot = "0.12"
-dirs = "5"
+dirs = "7"
 chrono = "0.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -33,7 +34,8 @@ regex = "1"
 once_cell = "1"
 fs2 = "0.4"
 sha2 = "0.10"
-reqwest = { version = "0.12", features = ["blocking", "json", "multipart"] }
+# The same version and TLS as tauri-plugin-updater, so the app has only one copy.
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "json", "multipart", "native-tls", "system-proxy"] }
 tauri-plugin-updater = { version = "2", default-features = false, features = ["native-tls", "system-proxy", "zip"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -55,5 +57,6 @@ whisper-rs = { version = "0.16", default-features = false, features = ["vulkan"]
 panic = "abort"
 codegen-units = 1
 lto = true
-opt-level = 3
+# Small. Whisper is not affected: its own build always optimizes for speed.
+opt-level = "s"
 strip = true

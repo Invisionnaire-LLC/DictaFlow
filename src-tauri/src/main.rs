@@ -18,6 +18,7 @@ mod paste;
 mod pipeline;
 mod secrets;
 mod settings;
+mod speech_model;
 mod state;
 mod updater;
 
@@ -128,14 +129,10 @@ fn hotkey_to_shortcut(h: &Hotkey) -> Result<Shortcut, String> {
     Ok(Shortcut::new(mods, code))
 }
 
-const TRAY_ICON_BYTES: &[u8] = include_bytes!("../icons/tray.png");
+const TRAY_ICON: Image<'static> = tauri::include_image!("./icons/tray.png");
 
 static HUD_STYLE_CACHE: once_cell::sync::Lazy<Mutex<String>> =
     once_cell::sync::Lazy::new(|| Mutex::new(load_hud_style_from_disk()));
-
-static MODEL_DOWNLOADING: AtomicBool = AtomicBool::new(false);
-/// Covers the download and the load, so only one of them ever runs at a time.
-static MODEL_LOADING: AtomicBool = AtomicBool::new(false);
 
 fn load_hud_style_from_disk() -> String {
     hud_cursor::normalize_hud_style(
@@ -443,8 +440,9 @@ fn main() {
             accessibility::prompt_accessibility,
             accessibility::open_accessibility_settings,
             open_microphone_settings,
-            get_whisper_model_status,
-            retry_model_download,
+            speech_model::get_speech_model,
+            speech_model::set_speech_model,
+            speech_model::retry_model_download,
             get_build_info,
             get_cursor_hud_status,
             updater::get_update_status,
@@ -679,7 +677,7 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
         .unwrap_or_default();
 
     TrayIconBuilder::with_id("main")
-        .icon_templated(Image::from_bytes(TRAY_ICON_BYTES)?)
+        .icon_templated(TRAY_ICON)
         .tooltip(tray_tooltip(&hotkey))
         .menu(&menu)
         .on_menu_event(|app, event| {
@@ -831,26 +829,6 @@ pub(crate) fn open_privacy_pane(pane: &str) {
 #[tauri::command]
 fn open_microphone_settings() {
     open_privacy_pane("Privacy_Microphone");
-}
-
-#[tauri::command]
-fn get_whisper_model_status(ctx: tauri::State<'_, AppContext>) -> String {
-    if MODEL_DOWNLOADING.load(Ordering::Relaxed) {
-        return "downloading".to_string();
-    }
-    if asr::is_model_downloaded() {
-        "ready".to_string()
-    } else if ctx.cloud.read().is_cloud() {
-        "not_needed".to_string()
-    } else {
-        "missing".to_string()
-    }
-}
-
-/// Start the model download again after it failed; progress arrives as events.
-#[tauri::command]
-fn retry_model_download(app: AppHandle) {
-    spawn_initialization(app);
 }
 
 fn set_hud_elevated(app: &AppHandle, elevated: bool) {
@@ -2072,7 +2050,7 @@ fn set_transcription_config_blocking(
         tracing::warn!("could not refresh tray menu: {:?}", e);
     }
 
-    // Free the ~1.5 GB local model when switching to cloud; reload it when going local.
+    // Free the memory of the local model when switching to cloud; reload it when going local.
     if parsed.is_cloud() {
         if let Some(t) = ctx.asr.lock().take() {
             drop(t);
@@ -2287,6 +2265,8 @@ fn spawn_rms_forwarder(app: AppHandle, rx: mpsc::Receiver<f32>) {
 /// Loads the local Whisper model (unless a cloud backend is active) and warms
 /// up the Ollama cleaner, all in the background.
 fn spawn_initialization(app: AppHandle) {
+    // Runs with a cloud backend too, and doesn't wait for a speech model to download.
+    spawn_cleaner_warmup(app.clone());
     thread::spawn(move || {
         let cloud = app
             .try_state::<AppContext>()
@@ -2296,11 +2276,8 @@ fn spawn_initialization(app: AppHandle) {
         if cloud {
             tracing::info!("cloud transcription backend active; skipping local Whisper model");
         } else {
-            load_local_whisper(&app);
+            speech_model::load_chosen(&app);
         }
-
-        // The cleanup LLM runs regardless of which transcription backend is used.
-        spawn_cleaner_warmup(app);
     });
 }
 
@@ -2314,84 +2291,6 @@ fn spawn_cleaner_warmup(app: AppHandle) {
             emit_cleanup_status(&app);
         }
     });
-}
-
-/// Loads the local Whisper model unless it is already loaded, or another thread is
-/// downloading or loading it.
-fn load_local_whisper(app: &AppHandle) {
-    if MODEL_LOADING.swap(true, Ordering::SeqCst) {
-        tracing::info!("whisper model already downloading or loading");
-        return;
-    }
-    if app.state::<AppContext>().asr.lock().is_none() {
-        download_and_load_whisper(app);
-    }
-    MODEL_LOADING.store(false, Ordering::SeqCst);
-}
-
-/// Downloads (if needed), loads, and prewarms the local Whisper model in memory.
-fn download_and_load_whisper(app: &AppHandle) {
-    if !asr::is_model_downloaded() {
-        tracing::info!("whisper model not found locally; downloading (~1.5 GB)");
-        MODEL_DOWNLOADING.store(true, Ordering::Relaxed);
-        let app_for_progress = app.clone();
-        let _ = app_for_progress.emit("model_download_start", ());
-        let _ = app_for_progress.emit("model_download_progress", 0u32);
-        let last_pct = std::cell::Cell::new(0u32);
-
-        let download_result = asr::download_model(|done, total| {
-            if total == 0 {
-                return;
-            }
-            let pct = ((done as f64 / total as f64) * 100.0).min(100.0) as u32;
-            if pct != last_pct.get() || done == total {
-                last_pct.set(pct);
-                tracing::info!("whisper download: {}% ({} / {})", pct, done, total);
-                let _ = app_for_progress.emit("model_download_progress", pct);
-            }
-        });
-
-        MODEL_DOWNLOADING.store(false, Ordering::Relaxed);
-        match download_result {
-            Ok(_) => {
-                tracing::info!("whisper model download complete");
-                let _ = app.emit("model_download_progress", 100u32);
-                let _ = app.emit("model_download_complete", ());
-            }
-            Err(e) => {
-                tracing::error!("whisper download failed: {:?}", e);
-                let _ = app.emit("model_download_failed", e.to_string());
-                return;
-            }
-        }
-    }
-
-    let path = match asr::model_path() {
-        Ok(p) => p,
-        Err(e) => {
-            tracing::error!("no model path: {:?}", e);
-            return;
-        }
-    };
-
-    match asr::Transcriber::new(&path) {
-        Ok(t) => {
-            let transcriber = Arc::new(t);
-            if let Some(ctx) = app.try_state::<AppContext>() {
-                *ctx.asr.lock() = Some(transcriber.clone());
-            }
-            tracing::info!("whisper model loaded; prewarming");
-            let transcriber_warm = transcriber.clone();
-            thread::spawn(move || {
-                if let Err(e) = transcriber_warm.prewarm() {
-                    tracing::warn!("whisper prewarm failed: {:?}", e);
-                } else {
-                    tracing::info!("whisper prewarm complete");
-                }
-            });
-        }
-        Err(e) => tracing::error!("whisper init failed: {:?}", e),
-    }
 }
 
 /// A normal exit runs whisper.cpp's Metal cleanup, which aborts (and leaves a crash

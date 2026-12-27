@@ -144,7 +144,6 @@
       // 6000 ms matches HUD_LEARNED_DURATION in main.rs.
       await listen('learned', (e) => flashStatus(`Learned ${e.payload}`, 6000, 'learned'));
       document.getElementById('undo').addEventListener('click', () => invoke('undo_learned'));
-      await listen('model_download_start', () => setDownloadProgress(0));
       await listen('model_download_progress', (e) => setDownloadProgress(e.payload));
       await listen('model_download_complete', () => setDownloadProgress(100));
       await listen('model_download_failed', () => {

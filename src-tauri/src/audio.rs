@@ -261,23 +261,40 @@ fn run(rx: mpsc::Receiver<AudioCmd>, level_tx: mpsc::Sender<f32>) {
     }
 }
 
+/// The microphone called `name` and its format. Compares names first, because asking every
+/// device for its formats is slow. A headset's speaker can have the same name.
+fn find_microphone(
+    host: &cpal::Host,
+    name: &str,
+) -> Option<(cpal::Device, cpal::SupportedStreamConfig)> {
+    host.devices()
+        .ok()?
+        .filter(|device| device.name().is_ok_and(|n| n == name))
+        .find_map(|device| {
+            let config = device.default_input_config().ok()?;
+            Some((device, config))
+        })
+}
+
 fn build_stream(level_tx: mpsc::Sender<f32>, device_name: Option<&str>) -> Result<ActiveStream> {
     let host = cpal::default_host();
-    let device = match device_name {
-        Some(name) => host
-            .input_devices()
-            .ok()
-            .and_then(|mut it| it.find(|d| d.name().as_deref().ok() == Some(name)))
-            .or_else(|| {
-                tracing::warn!("input device '{}' not found; using default", name);
-                host.default_input_device()
-            })
-            .ok_or_else(|| anyhow!("no input device available"))?,
-        None => host
-            .default_input_device()
-            .ok_or_else(|| anyhow!("no default input device"))?,
+    let chosen = device_name.and_then(|name| {
+        let found = find_microphone(&host, name);
+        if found.is_none() {
+            tracing::warn!("input device '{}' not found; using default", name);
+        }
+        found
+    });
+    let (device, config) = match chosen {
+        Some(found) => found,
+        None => {
+            let device = host
+                .default_input_device()
+                .ok_or_else(|| anyhow!("no input device available"))?;
+            let config = device.default_input_config()?;
+            (device, config)
+        }
     };
-    let config = device.default_input_config()?;
     let sample_rate = config.sample_rate().0;
     let channels = config.channels();
     let sample_format = config.sample_format();

@@ -463,7 +463,6 @@ fn start_partial_transcription(app: AppHandle) {
                 continue;
             }
             if live_transcript_enabled() {
-                tracing::debug!("partial preview: {} chars", preview.len());
                 emit_hud(&app, "partial", &preview);
             }
             last_emitted = preview;

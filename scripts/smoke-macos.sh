@@ -7,7 +7,7 @@
 set -euo pipefail
 
 BIN="${1:?give the path of the app}/Contents/MacOS/dictaflow"
-MODEL="$HOME/Library/Application Support/DictaFlow/models/ggml-large-v3-turbo.bin"
+MODEL="${MODEL:-$HOME/Library/Application Support/DictaFlow/models/ggml-large-v3-turbo-q8_0.bin}"
 TEMP="$(mktemp -d /tmp/dictaflow-smoke.XXXXXX)"
 DATA="$TEMP/Library/Application Support/DictaFlow"
 LOG="$TEMP/Library/Logs/DictaFlow/app.log"
