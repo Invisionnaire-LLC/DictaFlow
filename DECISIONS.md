@@ -111,6 +111,11 @@ language again. *By: default.*
 speech heard", and the log records how loud they were. Change the threshold once those logs show it
 is wrong. *By: default.*
 
+**Recording goes on for a moment after the hotkey**: at least 0.2 seconds, and up to 0.6 while someone
+is still talking. Sound from Bluetooth microphones arrives late, and people press the key while they
+finish the last word. Trimming also leaves 0.5 seconds after the last loud sound (it was 0.2), because
+quiet last words were cut. *By: Adrian, who lost words; the times by default, 2026-12-27.*
+
 **Each speech model is pinned to one exact file** and checked by SHA-256 while downloading. It isn't
 checked at every launch, because hashing a file that large is slow. A failed download starts over
 instead of resuming, and gives up after 30 seconds of silence from the server. *By: default.*

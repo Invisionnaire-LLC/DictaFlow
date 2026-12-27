@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::sync::Arc;
 use std::thread;
+use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, Context, Result};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -150,6 +151,26 @@ struct Captured {
     channels: u16,
 }
 
+/// Keep recording a moment after the hotkey. Sound arrives late, most of all from Bluetooth
+/// microphones, and people press the key while they finish the last word.
+fn record_ending(active: &ActiveStream) {
+    const AT_LEAST: Duration = Duration::from_millis(200);
+    const AT_MOST: Duration = Duration::from_millis(600);
+
+    let start = Instant::now();
+    thread::sleep(AT_LEAST);
+    while start.elapsed() < AT_MOST && !ends_quietly(active) {
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Whether the last 100 ms are silence.
+fn ends_quietly(active: &ActiveStream) -> bool {
+    let len = active.sample_rate as usize / 10 * active.channels.max(1) as usize;
+    let buffer = active.buffer.lock();
+    rms(&buffer[buffer.len().saturating_sub(len)..]) <= SILENCE_RMS
+}
+
 /// Stop the input stream, take the captured samples, and release the device
 /// *before* any DSP runs, so the microphone is freed immediately.
 fn release_stream(active: ActiveStream) -> Captured {
@@ -239,7 +260,10 @@ fn run(rx: mpsc::Receiver<AudioCmd>, level_tx: mpsc::Sender<f32>) {
             }
             AudioCmd::Stop(reply) => {
                 let result = match active.take() {
-                    Some(s) => finalize(release_stream(s)),
+                    Some(s) => {
+                        record_ending(&s);
+                        finalize(release_stream(s))
+                    }
                     None => Err(anyhow!("stop received but not recording")),
                 };
                 let _ = reply.send(result);
@@ -386,7 +410,7 @@ fn finalize(captured: Captured) -> Result<Recording> {
 
     // Capture is already capped at MAX_DURATION_SECS, so no truncation is needed here.
     let conditioned = condition(&samples, sample_rate, channels);
-    let final_samples = trim_silence(&conditioned, TARGET_SAMPLE_RATE, SILENCE_RMS, 0.10, 0.20);
+    let final_samples = trim_speech(&conditioned);
 
     tracing::info!(
         "audio finalized: {} samples ({:.2}s) at {} Hz",
@@ -557,6 +581,12 @@ pub fn loudest_window(samples: &[f32], sample_rate: u32) -> f32 {
         .fold(0.0, f32::max)
 }
 
+/// Trim the silence around a dictation. The margins leave room for a first or last word that
+/// is quieter than `SILENCE_RMS`.
+fn trim_speech(samples: &[f32]) -> Vec<f32> {
+    trim_silence(samples, TARGET_SAMPLE_RATE, SILENCE_RMS, 0.30, 0.50)
+}
+
 /// Energy-based head/tail silence trim with leading/trailing margin so
 /// first and last syllables aren't clipped.
 pub fn trim_silence(
@@ -663,6 +693,20 @@ mod tests {
         let (tx, rx) = mpsc::channel::<f32>();
         tx.send(0.1).unwrap();
         assert_eq!(drain_peak(&rx, 0.9), 0.9);
+    }
+
+    #[test]
+    fn a_quiet_last_word_is_kept() {
+        let tone = |secs: f32, level: f32| {
+            let len = (secs * TARGET_SAMPLE_RATE as f32) as usize;
+            (0..len).map(move |i| level * (i as f32 * 0.2).sin())
+        };
+        let mut spoken: Vec<f32> = tone(1.0, 0.1).collect();
+        spoken.extend(tone(0.4, 0.008)); // the quiet word
+        let words = spoken.len();
+        spoken.extend(tone(3.0, 0.0));
+        let kept = trim_speech(&spoken).len();
+        assert!(kept >= words && kept < words + TARGET_SAMPLE_RATE as usize / 2);
     }
 
     #[test]
