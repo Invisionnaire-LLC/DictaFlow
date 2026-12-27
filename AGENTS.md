@@ -70,6 +70,8 @@ src-tauri/
       mod.rs             Hybrid cleaner (reglas + LLM), trait Cleaner, set_backend
       prompt.rs          Prompt/strip compartido entre backends
       rules.rs           Limpieza por reglas (sin LLM)
+      numbers.rs         Cantidades en cifras: "one hour" → "1 hour", "ten percent" → "10%"
+      fractions.rs       Medidas dictadas como fracciones: "7th and 3 8th" → "7 3/8"
       status.rs          Si la limpieza con IA funciona y, si no, por qué (Settings + aviso en la pastilla)
       ollama.rs          Cliente Ollama: /api/generate y /api/tags
       lmstudio.rs        Cliente LM Studio: /v1/chat/completions y /v1/models

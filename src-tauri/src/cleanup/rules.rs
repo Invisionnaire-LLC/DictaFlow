@@ -1,6 +1,8 @@
 use once_cell::sync::Lazy;
 use regex::{Regex, RegexBuilder};
 
+use super::{fractions, numbers};
+
 const SAFE_SPOKEN_COMMANDS: &[(&str, &str)] = &[
     ("new paragraph", "\n\n"),
     ("new line", "\n"),
@@ -102,6 +104,8 @@ pub fn apply(input: &str) -> String {
     let text = remove_fillers(&text);
     let text = collapse_whitespace(&text);
     let text = collapse_repeated_words(&text);
+    let text = numbers::write_numbers(&text);
+    let text = fractions::write_fractions(&text);
     let text = capitalize_sentences(&text);
     let text = fix_standalone_i(&text);
     let text = ensure_terminal_punctuation(&text);
@@ -311,6 +315,14 @@ mod tests {
         assert_eq!(
             collapse_repeated_words("no repeats here"),
             "no repeats here"
+        );
+    }
+
+    #[test]
+    fn fractions_are_written_as_numbers() {
+        assert_eq!(
+            apply("they are 7th and 3 8th height"),
+            "They are 7 3/8 height."
         );
     }
 

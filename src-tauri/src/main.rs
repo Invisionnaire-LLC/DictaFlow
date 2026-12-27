@@ -2241,8 +2241,8 @@ fn reset_hud_position(app: AppHandle) -> Result<(), String> {
 }
 
 /// Minimum spacing between "rms" events sent to the webview. The audio
-/// callback produces ~100 readings/s; the HUD meter only needs ~20/s.
-const RMS_EMIT_INTERVAL: Duration = Duration::from_millis(50);
+/// callback produces ~100 readings/s; the waveform needs ~30/s to follow a voice.
+const RMS_EMIT_INTERVAL: Duration = Duration::from_millis(33);
 
 fn spawn_rms_forwarder(app: AppHandle, rx: mpsc::Receiver<f32>) {
     thread::spawn(move || {

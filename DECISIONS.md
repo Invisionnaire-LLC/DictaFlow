@@ -61,6 +61,11 @@ up to a minute. Once the text is gone, as after sending, the last look counts. *
 **Its position is set in points, not pixels.** With monitors of different scales, pixels were converted
 with the scale of the monitor the pill was still on, so it stayed there. *By: default.*
 
+**The waveform shows only what the microphone hears.** No animation of its own: the middle bars are the
+sound right now, the outer ones a moment earlier, and silence is flat. Heights follow loudness in
+decibels, because speech is only 2 to 10% of the full volume and a plain scale barely moved. *By: user,
+2026-12-26.*
+
 ### Cleanup rules
 
 **Only small words are treated as stutters** ("the the", "de de"). Other repeats are usually meant, as
@@ -68,6 +73,15 @@ in "very very good" or "had had". *By: default.*
 
 **A spoken command inside a sentence stays as words.** After "the" or "a", or before "of", it isn't a
 command: "the new line of shoes", "came to a full stop". *By: default.*
+
+**Dictated measurements are written as fractions**: "7 3/8", not "7th and 3 8th" or "7 3 8ths", which
+Whisper sometimes makes of them. Not before words like "graders" or "Street". *By: Adrian; the
+exceptions by default, 2026-12-26.*
+
+**Amounts get digits, other small numbers stay words.** Whisper spells out numbers up to about twelve, so
+time, money, percentages, sizes and words like "step" get "1 hour", "$5", "10%" and "step 2". "One thing",
+"two people" and "one second, please" read better as words. In Spanish "una hora" stays, because it is also
+"an hour". *By: Adrian; the exceptions by default, 2026-12-26.*
 
 ### Speech and live preview
 

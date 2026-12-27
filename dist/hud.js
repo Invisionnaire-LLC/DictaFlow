@@ -3,8 +3,6 @@
     const previewTextEl = previewEl.querySelector('span');
     const downloadLabelEl = document.getElementById('download-label');
     const bars = document.querySelectorAll('.bar');
-    let currentRms = 0;
-    let smoothed = 0;
 
     function setPreview(text) {
       const trimmed = String(text || '').trim();
@@ -56,19 +54,45 @@
       downloadLabelEl.textContent = `DL ${value}%`;
     }
 
-    // The waveform only moves while recording, so the frame loop runs only then
-    // (and only while the HUD is visible); otherwise the bars rest at BAR_BASE.
-    const BAR_BASE = 6;
-    const BAR_GROWTH = 22;
+    // The waveform is what the microphone hears. The middle bars show the sound right now,
+    // and each pair further out shows a moment earlier, so a word starts in the middle and
+    // spreads. Without sound the bars lie flat.
+    const BAR_BASE = 4;
+    const BAR_GROWTH = 24;
+    // Loudness in decibels, like ears work: speech is only 2 to 10% of the full volume.
+    // Quieter than QUIET_DB is background noise.
+    const QUIET_DB = -46;
+    const LOUD_DB = -20;
+    const MOMENT_MS = 45;
+    const MIDDLE = (bars.length - 1) / 2;
+    const heights = new Array(bars.length).fill(0);
+    const heard = []; // newest first: { at, level }
+    let loudest = LOUD_DB;
     let barsRaf = null;
+
+    /** How full a bar is for a sound level, 0 to 1. Louder microphones and voices move the top up. */
+    function barLevel(rms) {
+      const db = 20 * Math.log10(Math.max(rms, 1e-5));
+      loudest = Math.max(db, LOUD_DB, loudest - 0.1);
+      return Math.min(1, Math.max(0, (db - QUIET_DB) / (loudest - QUIET_DB)));
+    }
+
+    function hear(rms) {
+      // A reading that arrives after the recording must not show up in the next one.
+      if (barsRaf === null) return;
+      heard.unshift({ at: performance.now(), level: barLevel(rms) });
+      heard.length = Math.min(heard.length, 32);
+    }
+
+    // The frame loop runs only while recording, and only while the HUD is visible.
     function animateBars() {
-      smoothed += (currentRms - smoothed) * 0.35;
-      const boost = Math.max(smoothed, 0.05);
-      const now = Date.now();
+      const now = performance.now();
       bars.forEach((bar, i) => {
-        const wiggle = (Math.sin(now / 180 + i * 0.7) + 1) / 2;
-        const h = BAR_BASE + boost * BAR_GROWTH * (0.4 + wiggle * 0.6);
-        bar.style.height = h.toFixed(1) + 'px';
+        const time = now - Math.abs(i - MIDDLE) * MOMENT_MS;
+        const level = heard.find((sound) => sound.at <= time)?.level ?? 0;
+        // Up fast, down softer.
+        heights[i] += (level - heights[i]) * (level > heights[i] ? 0.6 : 0.25);
+        bar.style.height = (BAR_BASE + heights[i] * BAR_GROWTH).toFixed(1) + 'px';
       });
       barsRaf = requestAnimationFrame(animateBars);
     }
@@ -79,7 +103,9 @@
       } else if (!run && barsRaf !== null) {
         cancelAnimationFrame(barsRaf);
         barsRaf = null;
-        smoothed = 0;
+        heard.length = 0;
+        heights.fill(0);
+        loudest = LOUD_DB;
         bars.forEach((bar) => { bar.style.height = ''; });
       }
     }
@@ -118,14 +144,11 @@
       const { invoke } = tauri.core;
       await listen('state', (e) => {
         body.dataset.state = String(e.payload);
-        if (e.payload !== 'recording') currentRms = 0;
         // A new recording takes over the pill from a notice still on screen.
-        else if (statusTimer !== null) clearStatus();
+        if (e.payload === 'recording' && statusTimer !== null) clearStatus();
         syncBars();
       });
-      await listen('rms', (e) => {
-        currentRms = Math.min(1, Math.max(0, Number(e.payload) || 0));
-      });
+      await listen('rms', (e) => hear(Number(e.payload) || 0));
       await listen('hud_layout', (e) => {
         applyHudLayout(e.payload === 'expanded');
       });

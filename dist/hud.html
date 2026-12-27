@@ -128,15 +128,15 @@
     #bars {
       display: none;
       align-items: center;
-      gap: 4px;
+      gap: 3px;
       height: 28px;
       order: 2;
     }
     body:is([data-style="classic"], [data-style="cursor"]) #bars { display: flex; }
     .bar {
-      width: 4px;
-      height: 6px;
-      border-radius: 2px;
+      width: 3px;
+      height: 4px;
+      border-radius: 1.5px;
       background: var(--fg-idle);
       transition: background 0.15s;
     }
@@ -208,6 +208,12 @@
       <div id="download-label" aria-live="polite">DL 0%</div>
       <div id="preview" class="empty"><span>Listening…</span></div>
       <div id="bars">
+        <div class="bar"></div>
+        <div class="bar"></div>
+        <div class="bar"></div>
+        <div class="bar"></div>
+        <div class="bar"></div>
+        <div class="bar"></div>
         <div class="bar"></div>
         <div class="bar"></div>
         <div class="bar"></div>

@@ -1,4 +1,6 @@
+mod fractions;
 pub mod lmstudio;
+mod numbers;
 pub mod ollama;
 pub mod prompt;
 pub mod rules;
