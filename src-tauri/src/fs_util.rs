@@ -31,6 +31,21 @@ fn data_root() -> Option<PathBuf> {
     Some(ROOT.clone())
 }
 
+/// Create a folder that, on Unix, only the user can open. That also protects what is in it,
+/// such as recordings and files from older versions. On Windows the user's profile does.
+pub fn create_private_dir(dir: &Path) -> std::io::Result<()> {
+    fs::create_dir_all(dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        // It may be a link to a disk that has no permissions; the app works there too.
+        if let Err(e) = fs::set_permissions(dir, fs::Permissions::from_mode(0o700)) {
+            eprintln!("could not make {} private: {e}", dir.display());
+        }
+    }
+    Ok(())
+}
+
 /// Write `contents` to `path` atomically: write to a sibling `.tmp` then rename,
 /// so a crash mid-write never leaves a half-written file at `path`. On Unix only
 /// the user can read it: these files hold dictated text and, on Linux, the API key.
@@ -135,6 +150,19 @@ mod tests {
         let dir = app_dir().unwrap();
         assert!(dir.starts_with(std::env::temp_dir()));
         assert!(!dir.starts_with(dirs::data_local_dir().unwrap().join("DictaFlow")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_data_folder_becomes_private() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = app_dir().unwrap().join("private-dir");
+        fs::create_dir_all(&dir).unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+        create_private_dir(&dir).unwrap();
+        let mode = fs::metadata(&dir).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
     }
 
     #[cfg(unix)]

@@ -254,7 +254,7 @@ fn hud_should_elevate(state: AppState) -> bool {
 fn app_dir_created() -> io::Result<std::path::PathBuf> {
     let dir = fs_util::app_dir()
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no app data dir"))?;
-    std::fs::create_dir_all(&dir)?;
+    fs_util::create_private_dir(&dir)?;
     Ok(dir)
 }
 
@@ -343,9 +343,13 @@ fn spawn_control_socket(_app: AppHandle) {
     }
 }
 
-/// Delete the audio that nothing needs any more, in the background.
-fn spawn_recordings_cleanup() {
+/// Delete the dictations and audio that nothing needs any more, in the background.
+fn spawn_history_cleanup() {
+    /// How often to look for dictations that have reached the age the user chose.
+    const INTERVAL: Duration = Duration::from_secs(60 * 60);
+
     thread::spawn(|| {
+        prune_history(settings::Settings::load().history_days);
         // Older versions kept the audio of every dictation without asking.
         if !settings::Settings::load().save_recordings && !settings::were_reset() {
             match history::remove_finished_recordings() {
@@ -359,7 +363,24 @@ fn spawn_recordings_cleanup() {
             Ok(n) => tracing::info!("removed {n} recordings with no history entry"),
             Err(e) => tracing::warn!("recordings cleanup skipped: {:?}", e),
         }
+        loop {
+            thread::sleep(INTERVAL);
+            // With History off there is only a failed dictation the user may just have retried.
+            prune_history(
+                settings::Settings::load()
+                    .history_days
+                    .filter(|days| *days > 0),
+            );
+        }
     });
+}
+
+fn prune_history(days: Option<u32>) {
+    match days.map(history::prune) {
+        None | Some(Ok(0)) => {}
+        Some(Ok(n)) => tracing::info!("removed {n} dictations from history"),
+        Some(Err(e)) => tracing::warn!("old dictations kept: {:?}", e),
+    }
 }
 
 fn main() {
@@ -409,6 +430,8 @@ fn main() {
             set_auto_submit,
             get_save_recordings,
             set_save_recordings,
+            get_history_days,
+            set_history_days,
             get_vocabulary,
             set_vocabulary,
             get_launch_at_login,
@@ -530,7 +553,7 @@ fn main() {
 
             spawn_rms_forwarder(app.handle().clone(), level_rx);
             spawn_control_socket(app.handle().clone());
-            spawn_recordings_cleanup();
+            spawn_history_cleanup();
             spawn_initialization(app.handle().clone());
             app.handle()
                 .plugin(tauri_plugin_updater::Builder::new().build())?;
@@ -2116,6 +2139,26 @@ async fn set_save_recordings(enabled: bool) -> Result<bool, String> {
                 .map_err(|e| format!("could not delete the saved audio: {}", e))?;
         }
         Ok(enabled)
+    })
+    .await?
+}
+
+#[tauri::command]
+fn get_history_days() -> Option<u32> {
+    settings::Settings::load().history_days
+}
+
+/// Also deletes what is older already. Settings asks before it does that.
+#[tauri::command]
+async fn set_history_days(days: Option<u32>) -> Result<(), String> {
+    blocking(move || {
+        settings::Settings::update(|s| s.history_days = days)
+            .map_err(|e| format!("could not save the History setting: {}", e))?;
+        tracing::info!("history days set to {:?}", days);
+        if let Some(days) = days {
+            history::prune(days).map_err(|e| format!("could not delete dictations: {}", e))?;
+        }
+        Ok(())
     })
     .await?
 }

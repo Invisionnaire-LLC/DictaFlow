@@ -76,7 +76,7 @@ src-tauri/
       ollama.rs          Cliente Ollama: /api/generate y /api/tags
       lmstudio.rs        Cliente LM Studio: /v1/chat/completions y /v1/models
     settings.rs          Persistencia de settings (JSON, cache en memoria) + LanguageMode
-    history.rs           Historial de dictados (history.json, máx. 500)
+    history.rs           Historial de dictados (history.json, máx. 500; `history_days` lo hace caducar o lo apaga)
     log_file.rs          El log (app.log): máx. 1 MB, solo lo lee el usuario. Nunca registres texto dictado ni apps
     fs_util.rs           Carpeta de datos, escritura atómica, file lock, backup de JSON corrupto
     updater.rs           Actualizaciones (solo macOS): buscar, ofrecer, descargar, instalar y reabrir
@@ -108,7 +108,7 @@ DECISIONS.md             Por qué la app funciona así; leer antes de cambiar un
   computadora), `list_cleanup_models`, `set_cleanup_model`, `set_cleanup_backend`
 - HUD/UX: `get_hud_style`, `set_hud_style`, `get_live_transcript`, `set_live_transcript`,
   `get_hud_always_on_top`, `set_hud_always_on_top`, `reset_hud_position`, `get_auto_submit`, `set_auto_submit`,
-  `get_save_recordings`, `set_save_recordings`
+  `get_save_recordings`, `set_save_recordings`, `get_history_days`, `set_history_days`
 - Historial: `search_history`, `delete_history_entry`, `clear_history`, `update_history_entry`,
   `retry_history_entry`, `copy_text`
 - Permisos: `check_accessibility`, `prompt_accessibility`, `open_accessibility_settings`,
@@ -136,6 +136,7 @@ DECISIONS.md             Por qué la app funciona así; leer antes de cambiar un
   "transcription_language": "auto",      // "auto" | "en" | "es" | "translate_en"
   "auto_submit": false,
   "save_recordings": false,              // true = guardar el audio de cada dictado (si no, solo los fallidos)
+  "history_days": null,                  // null = los últimos 500; 0 = historial apagado; N = caducan a los N días
   "launch_at_login": false,
   "check_for_updates": null,             // null = sí; false = no buscar versiones nuevas
   "learn_words": null                    // null = sí; false = no aprender de las correcciones

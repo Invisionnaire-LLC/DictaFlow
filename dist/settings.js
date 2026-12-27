@@ -989,6 +989,41 @@
       }
     });
 
+    // How long History keeps dictations ("" = the last 500, "0" = History is off)
+    const historyDaysEl = document.getElementById("historyDays");
+    const historyMsgEl = document.getElementById("historyMsg");
+    let historyDays = "";
+    async function loadHistoryDays() {
+      historyDays = String((await invoke("get_history_days")) ?? "");
+      historyDaysEl.value = historyDays;
+    }
+    loadHistoryDays().catch((err) => setMsg(historyMsgEl, String(err), "err"));
+    historyDaysEl.addEventListener("change", async () => {
+      const value = historyDaysEl.value;
+      const age = (days) => (days === "" ? Infinity : Number(days));
+      const days = value === "1" ? "1 day" : `${value} days`;
+      const question =
+        value === "0"
+          ? "This deletes the dictations in History and their audio, and new ones won't be kept. Dictations that failed stay, so you can retry them. This can't be undone."
+          : `This deletes the dictations older than ${days} and their audio, now and from here on. This can't be undone.`;
+      if (age(value) < age(historyDays) && !(await DF.confirm(question, "Delete"))) {
+        historyDaysEl.value = historyDays;
+        return;
+      }
+      try {
+        await invoke("set_history_days", { days: value === "" ? null : Number(value) });
+        historyDays = value;
+        const done =
+          value === "" ? "History keeps your last 500 dictations."
+          : value === "0" ? "History is off."
+          : `Dictations leave History after ${days}.`;
+        setMsg(historyMsgEl, done, "ok");
+      } catch (err) {
+        setMsg(historyMsgEl, String(err), "err");
+        await loadHistoryDays();
+      }
+    });
+
     // Automatic update checks (hidden where the app doesn't update itself)
     const updateChecksEl = document.getElementById("updateChecks");
     invoke("get_update_checks")

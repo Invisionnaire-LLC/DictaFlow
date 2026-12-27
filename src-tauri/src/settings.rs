@@ -145,6 +145,9 @@ pub struct Settings {
     /// to transcribe keep theirs, until they are retried or deleted.
     #[serde(default)]
     pub save_recordings: bool,
+    /// Days until a dictation leaves History. None = only the size limit, 0 = History is off.
+    #[serde(default)]
+    pub history_days: Option<u32>,
     #[serde(default)]
     pub launch_at_login: bool,
     /// Look for a newer DictaFlow from time to time (macOS). None = yes.

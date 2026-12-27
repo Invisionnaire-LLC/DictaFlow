@@ -83,7 +83,8 @@ local model can't translate). Switch from the menu bar or Settings.
 ### History
 
 **History…** in the menu lists your last 500 dictations: search them, fix the
-text, copy the cleaned or raw version, or delete them.
+text, copy the cleaned or raw version, or delete them. In Settings you can have
+dictations expire after 30 days, 7 days or 1 day, or turn History off.
 
 ## How it works
 

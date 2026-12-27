@@ -3,7 +3,7 @@ use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use anyhow::{anyhow, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -174,6 +174,33 @@ pub fn remove_finished_recordings() -> Result<usize> {
             remove_audio_file(Some(path));
         }
         Ok((finished.len(), !finished.is_empty()))
+    })
+}
+
+/// Delete dictations older than `days`, with their audio and any damaged history files that
+/// old. 0 means History is off: every dictation goes, except failed ones, whose words exist
+/// only in the recording. Returns how many went.
+pub fn prune(days: u32) -> Result<usize> {
+    let age = chrono::Duration::days(days.into());
+    let cutoff = chrono::Local::now() - age;
+    let expired = |entry: &HistoryEntry| match days {
+        0 => entry.error.is_none(),
+        _ => chrono::DateTime::parse_from_rfc3339(&entry.created_at).is_ok_and(|at| at < cutoff),
+    };
+    with_locked_history(|entries| {
+        let (gone, kept): (Vec<_>, Vec<_>) = entries.drain(..).partition(expired);
+        *entries = kept;
+        for entry in &gone {
+            remove_audio_file(entry.audio_path.as_deref());
+        }
+        let backups = history_path().map(|path| crate::fs_util::corrupt_backups(&path, "history"));
+        for backup in backups.unwrap_or_default() {
+            let written = fs::metadata(&backup).and_then(|meta| meta.modified());
+            if written.is_ok_and(|at| at <= SystemTime::from(cutoff)) {
+                fs::remove_file(&backup).with_context(|| format!("delete {}", backup.display()))?;
+            }
+        }
+        Ok((gone.len(), !gone.is_empty()))
     })
 }
 
@@ -393,6 +420,57 @@ mod tests {
             let audio: Vec<_> = entries.iter().map(|e| e.audio_path.clone()).collect();
             assert_eq!(audio, [None, Some(failed), None]);
             assert_eq!(remove_finished_recordings().unwrap(), 0);
+        });
+    }
+
+    /// Add an entry made `days` ago and return its recording.
+    fn old_entry(name: &str, days: i64, error: Option<String>) -> String {
+        let audio = recording(name, 0);
+        let entry = append(name, name, 1.0, Some(audio.clone()), error).unwrap();
+        with_locked_history(|entries| {
+            let entry = entries.iter_mut().find(|e| e.id == entry.id).unwrap();
+            let at = chrono::Local::now() - chrono::Duration::days(days);
+            entry.created_at = at.to_rfc3339();
+            Ok(((), true))
+        })
+        .unwrap();
+        audio
+    }
+
+    #[test]
+    fn old_dictations_expire_with_their_audio() {
+        with_temp_history("expire", || {
+            let old = old_entry("rec-1.wav", 8, None);
+            let old_failed = old_entry("rec-2.wav", 8, Some("offline".into()));
+            let recent = old_entry("rec-3.wav", 6, None);
+            assert_eq!(prune(7).unwrap(), 2);
+            assert!(!Path::new(&old).exists() && !Path::new(&old_failed).exists());
+            assert!(Path::new(&recent).exists());
+            assert_eq!(load_all().unwrap().len(), 1);
+            assert_eq!(prune(7).unwrap(), 0);
+        });
+    }
+
+    #[test]
+    fn turning_history_off_keeps_only_failed_dictations() {
+        with_temp_history("off", || {
+            let done = old_entry("rec-1.wav", 0, None);
+            let failed = old_entry("rec-2.wav", 40, Some("offline".into()));
+            assert_eq!(prune(0).unwrap(), 1);
+            assert!(!Path::new(&done).exists() && Path::new(&failed).exists());
+            assert_eq!(load_all().unwrap()[0].audio_path.as_deref(), Some(&*failed));
+        });
+    }
+
+    #[test]
+    fn damaged_history_files_expire_too() {
+        with_temp_history("expire-damaged", || {
+            let path = history_path().unwrap();
+            fs::write(&path, "not json, but it has my words in it").unwrap();
+            assert_eq!(prune(7).unwrap(), 0);
+            assert_eq!(crate::fs_util::corrupt_backups(&path, "history").len(), 1);
+            prune(0).unwrap();
+            assert!(crate::fs_util::corrupt_backups(&path, "history").is_empty());
         });
     }
 

@@ -539,7 +539,7 @@
             <input id="autoSubmit" type="checkbox" aria-labelledby="autoSubmitLabel" />
             <div class="toggle-copy">
               <strong id="autoSubmitLabel">Press Enter automatically after pasting (auto-send)</strong>
-              <span>Useful in chat apps when you want to send immediately after dictating.</span>
+              <span>Useful in chat apps when you want to send immediately after dictating. Enter isn't pressed if you've moved to another app or chat.</span>
             </div>
           </div>
           <div class="toggle-row">
@@ -550,6 +550,24 @@
             </div>
           </div>
           <div id="afterMsg" class="msg"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-title">History</div>
+          <div class="field">
+            <label for="historyDays">Keep dictations</label>
+            <select id="historyDays" class="control">
+              <option value="">The last 500</option>
+              <option value="30">For 30 days</option>
+              <option value="7">For 7 days</option>
+              <option value="1">For 1 day</option>
+              <option value="0">Don't keep them</option>
+            </select>
+          </div>
+          <p class="hint">
+            History is stored only on this computer, never more than 500 dictations. If you don't keep them, a dictation that fails still stays until you retry or delete it, so its words aren't lost.
+          </p>
+          <div id="historyMsg" class="msg"></div>
         </div>
       </section>
 

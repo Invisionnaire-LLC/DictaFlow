@@ -14,6 +14,7 @@
 
   let debounceTimer = null;
   let entries = [];
+  let historyOff = false;
 
   function formatTime(iso) {
     try {
@@ -71,7 +72,10 @@
   function updateCount() {
     countEl.textContent = `${entries.length} entr${entries.length === 1 ? 'y' : 'ies'}`;
     if (!entries.length) {
-      listEl.replaceChildren(el('div', 'empty', 'No dictations yet. Hold your hotkey and speak.'));
+      const text = historyOff
+        ? 'History is off, so your dictations are not kept. You can turn it on in Settings → Shortcut.'
+        : 'No dictations yet. Hold your hotkey and speak.';
+      listEl.replaceChildren(el('div', 'empty', text));
     }
   }
 
@@ -83,6 +87,7 @@
   async function refresh() {
     setMsg('');
     try {
+      historyOff = (await invoke('get_history_days')) === 0;
       entries = await invoke('search_history', { query: searchEl.value.trim() });
       render();
     } catch (err) {
@@ -125,7 +130,10 @@
             const updated = await invoke('retry_history_entry', { id });
             entries = entries.map((e) => (e.id === id ? updated : e));
             row.replaceWith(renderEntry(updated));
-            setMsg('Transcribed.', 'ok');
+            const done = historyOff
+              ? 'Transcribed. Copy it now: History is off, so it goes with your next dictation.'
+              : 'Transcribed.';
+            setMsg(done, 'ok');
           } finally {
             btn.disabled = false;
           }

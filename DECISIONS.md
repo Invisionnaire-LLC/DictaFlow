@@ -151,12 +151,20 @@ retried from History. Settings can keep all of it. *By: Adrian, as part of the P
 kept all of it, is deleted when the app starts. That is skipped if the settings file was ever damaged,
 because "off" may then not be what the user chose. *By: default, from the security check.*
 
+**History can expire after 30 days, 7 days or 1 day, or be off.** The default stays the last 500. With
+History off, a failed dictation still stays until it is retried or deleted, because its words exist only
+in the recording. Once retried, it goes with the next dictation. If the paste itself fails, the text is
+copied. *By: Adrian, as part of the P1 fixes; the choices and exceptions by default, 2026-12-27.*
+
 **"Clear all" also empties the log**, and so does "Delete the application data" in the Windows
 uninstaller, along with everything else. An ordinary uninstall keeps the user's data. *By: Adrian, as
 part of the security check.*
 
 **The log never says what was dictated or into which app**, and stays under 1 MB. That is a few weeks,
 enough to find a problem. *By: Adrian, as part of the security check; the size by default.*
+
+**The data folder is private, not just the files in it.** That is set at every start, so it also covers
+recordings and files from older versions. *By: Adrian, as part of the P1 fixes, 2026-12-27.*
 
 **Data files are readable only by the user**, and a damaged file is backed up before it is replaced.
 A file that can't be read is never overwritten. *By: default.*
@@ -175,6 +183,11 @@ has no way to. *By: Adrian, as part of the security check; how it works by defau
 front.** Otherwise the pill says "Not sent". Most apps never confirm a paste, so an unconfirmed one
 still counts. On Wayland desktops that don't tell which window is in front, Enter is never pressed.
 *By: Adrian, as part of the security check; how it works by default, 2026-12-26.*
+
+**Auto-send also needs the window to have the same title as when the recording stopped**, so a message
+isn't sent in another chat opened in the meantime. Message counts and marks for unsaved changes don't
+matter. Terminals aren't checked, because they change their title all the time, and neither are windows
+without a title. *By: Adrian, as part of the P1 fixes; the exceptions by default, 2026-12-27.*
 
 **Text is always pasted with ⌘V.** Inserting it through Accessibility used to come first. That worked
 once in 1,090 pastes and made one in four slower by about 80 ms. *By: Adrian, 2026-12-26.*

@@ -4,6 +4,8 @@ use std::time::Duration;
 
 use anyhow::{anyhow, Context, Result};
 use arboard::Clipboard;
+use once_cell::sync::Lazy;
+use regex::Regex;
 use tauri::AppHandle;
 
 /// How long a dictation waits on the clipboard for the user to paste it by hand.
@@ -131,7 +133,76 @@ pub fn target_in_front() -> Target {
 
 #[cfg(target_os = "linux")]
 pub fn target_in_front() -> Target {
-    linux::wayland_window_in_front().or_else(linux::x11_window_in_front)
+    linux::wayland_window_in_front()
+        .map(|window| window.id)
+        .or_else(linux::x11_window_in_front)
+}
+
+/// The title of the window a dictation goes into, which tells one chat from another in the
+/// same window. `None` if it isn't known, and for terminals, which change theirs all the time.
+#[cfg(target_os = "macos")]
+pub fn window_title(target: Target) -> Option<String> {
+    target
+        .filter(|pid| !is_terminal(*pid))
+        .and_then(macos::window_title)
+}
+
+#[cfg(windows)]
+pub fn window_title(target: Target) -> Option<String> {
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetWindowTextW(window: usize, text: *mut u16, max: i32) -> i32;
+        fn GetClassNameW(window: usize, name: *mut u16, max: i32) -> i32;
+    }
+    let read = |get: unsafe extern "system" fn(usize, *mut u16, i32) -> i32| {
+        let mut text = [0u16; 512];
+        let len = unsafe { get(target? as usize, text.as_mut_ptr(), text.len() as i32) };
+        (len > 0).then(|| String::from_utf16_lossy(&text[..len as usize]))
+    };
+    if read(GetClassNameW).is_some_and(|class| is_terminal_name(&class)) {
+        return None;
+    }
+    read(GetWindowTextW)
+}
+
+#[cfg(target_os = "linux")]
+pub fn window_title(target: Target) -> Option<String> {
+    let window = linux::window(target?)?;
+    (!is_terminal_name(&window.app)).then_some(window.title)
+}
+
+/// Whether a window belongs to a terminal, by its class (Windows, X11) or app id (Wayland).
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+fn is_terminal_name(name: &str) -> bool {
+    let name = name.to_lowercase();
+    // "term" covers xterm, GNOME Terminal, WezTerm and most others. The rest are Windows'
+    // own two, PuTTY, Git Bash and terminals with names of their own.
+    [
+        "term",
+        "console",
+        "cascadia",
+        "putty",
+        "mintty",
+        "konsole",
+        "kitty",
+        "alacritty",
+        "ghostty",
+        "tilix",
+        "rxvt",
+        "ptyxis",
+    ]
+    .iter()
+    .any(|part| name.contains(part))
+        || ["foot", "footclient", "st", "st-256color"].contains(&name.as_str())
+}
+
+/// Whether a window still shows the same chat or document. Counts of new messages and marks
+/// for unsaved changes come and go by themselves: "(3) Ana", "● notes.md".
+fn is_same_title(before: &str, after: &str) -> bool {
+    static MARKS: Lazy<Regex> = Lazy::new(|| {
+        Regex::new(r"^(?:[\s*●•!]|\(\d+\+?\))+| - \d+ new items?").expect("valid regex")
+    });
+    MARKS.replace_all(before, "") == MARKS.replace_all(after, "")
 }
 
 #[cfg(target_os = "macos")]
@@ -334,10 +405,17 @@ fn synth_paste_wtype() -> Result<()> {
 }
 
 /// Press Enter/Return (used by the "auto-submit after dictation" option), but only if
-/// `target` is known and still in front: what is sent can't be taken back. Returns
-/// whether it was pressed.
-pub fn press_enter(app: &AppHandle, target: Target) -> Result<bool> {
+/// `target` is known, still in front and, if it had a `title`, still has that one: what is
+/// sent can't be taken back. Returns whether it was pressed.
+pub fn press_enter(app: &AppHandle, target: Target, title: Option<String>) -> Result<bool> {
     on_main_thread(app, "enter", Duration::from_secs(5), move |_| {
+        let moved = title.is_some_and(|before| {
+            !window_title(target).is_some_and(|now| is_same_title(&before, &now))
+        });
+        if moved {
+            tracing::info!("the window shows something else now; Enter not pressed");
+            return Ok(false);
+        }
         if target.is_none() || target_in_front() != target {
             return Ok(false);
         }
@@ -598,9 +676,22 @@ mod macos {
         focused_element(target_pid).and_then(read_element_tree_text)
     }
 
+    /// A busy app must not hold up reads that repeat or that a dictation waits for.
+    const TIMEOUT_SECS: f32 = 0.25;
+
+    pub fn window_title(pid: i32) -> Option<String> {
+        unsafe {
+            let app = AxElement::new(AXUIElementCreateApplication(pid));
+            AXUIElementSetMessagingTimeout(app.as_ptr(), TIMEOUT_SECS);
+            let window =
+                AxElement::new(ax_copy_attr(app.as_ptr(), "AXFocusedWindow")? as *mut c_void);
+            AXUIElementSetMessagingTimeout(window.as_ptr(), TIMEOUT_SECS);
+            cf_type_to_string(ax_copy_attr(window.as_ptr(), "AXTitle")?)
+                .filter(|title| !title.is_empty())
+        }
+    }
+
     pub fn field_texts(pid: i32) -> Vec<String> {
-        /// These reads repeat, so a busy app must not hold them up for long.
-        const TIMEOUT_SECS: f32 = 0.25;
         const MAX_CHARS: i64 = 50_000;
 
         let mut texts = Vec::new();
@@ -775,9 +866,37 @@ mod linux {
 
     use serde_json::Value;
 
+    #[derive(Debug, PartialEq)]
+    pub struct Window {
+        pub id: u64,
+        pub title: String,
+        /// The app id, or the class of an X11 window.
+        pub app: String,
+    }
+
+    impl Window {
+        fn new(id: u64, title: &Value, app: &Value) -> Self {
+            let text = |value: &Value| value.as_str().unwrap_or_default().to_string();
+            Self {
+                id,
+                title: text(title),
+                app: text(app),
+            }
+        }
+    }
+
+    /// A window by its id. On Wayland only the one in front can be found.
+    pub fn window(id: u64) -> Option<Window> {
+        match wayland_window_in_front() {
+            Some(window) => Some(window).filter(|window| window.id == id),
+            None => x11_window(id),
+        }
+        .filter(|window| !window.title.is_empty())
+    }
+
     /// Wayland doesn't tell apps which window is in front, but these compositors have a
     /// command that does.
-    pub fn wayland_window_in_front() -> Option<u64> {
+    pub fn wayland_window_in_front() -> Option<Window> {
         let running = |variable| std::env::var_os(variable).is_some();
         let ask = |command: &str, args: &[&str]| -> Option<Value> {
             let output = Command::new(command).args(args).output().ok()?;
@@ -794,14 +913,19 @@ mod linux {
         }
     }
 
-    pub fn niri_window(window: &Value) -> Option<u64> {
-        window["id"].as_u64()
+    pub fn niri_window(window: &Value) -> Option<Window> {
+        let id = window["id"].as_u64()?;
+        Some(Window::new(id, &window["title"], &window["app_id"]))
     }
 
     /// Sway answers with all windows, nested in the containers and screens they are in.
-    pub fn sway_window(node: &Value) -> Option<u64> {
+    pub fn sway_window(node: &Value) -> Option<Window> {
         if node["focused"] == true {
-            return node["id"].as_u64();
+            let app = match &node["app_id"] {
+                Value::Null => &node["window_properties"]["class"],
+                app => app,
+            };
+            return Some(Window::new(node["id"].as_u64()?, &node["name"], app));
         }
         ["nodes", "floating_nodes"]
             .iter()
@@ -810,9 +934,30 @@ mod linux {
             .find_map(sway_window)
     }
 
-    pub fn hyprland_window(window: &Value) -> Option<u64> {
+    pub fn hyprland_window(window: &Value) -> Option<Window> {
         let address = window["address"].as_str()?.strip_prefix("0x")?;
-        u64::from_str_radix(address, 16).ok()
+        let id = u64::from_str_radix(address, 16).ok()?;
+        Some(Window::new(id, &window["title"], &window["class"]))
+    }
+
+    fn x11_window(id: u64) -> Option<Window> {
+        use x11rb::protocol::xproto::{AtomEnum, ConnectionExt};
+
+        let (x11, _) = x11rb::connect(None).ok()?;
+        let read = |property: u32| -> Option<String> {
+            let id = u32::try_from(id).ok()?;
+            let reply = x11.get_property(false, id, property, AtomEnum::ANY, 0, 1024);
+            let value = reply.ok()?.reply().ok()?.value;
+            (!value.is_empty()).then(|| String::from_utf8_lossy(&value).into_owned())
+        };
+        let utf8_name = x11.intern_atom(false, b"_NET_WM_NAME").ok()?.reply().ok()?;
+        // The class is two names, each ending in a zero byte: "xterm\0XTerm\0".
+        let class = read(AtomEnum::WM_CLASS.into()).unwrap_or_default();
+        Some(Window {
+            id,
+            title: read(utf8_name.atom).or_else(|| read(AtomEnum::WM_NAME.into()))?,
+            app: class.split('\0').nth(1).unwrap_or_default().to_string(),
+        })
     }
 
     /// On Wayland this only knows the windows of X11 apps.
@@ -1071,6 +1216,47 @@ mod tests {
         assert!(!super::should_type_fallback(PasteOutcome::Failed, true));
     }
 
+    #[test]
+    fn notices_another_chat_but_not_new_messages() {
+        use super::is_same_title;
+
+        for (before, after) in [
+            ("Ana - Slack", "Ana - Slack"),
+            ("Ana | Discord", "(3) Ana | Discord"),
+            ("(9) Ana", "(10+) Ana"),
+            ("notes.md", "● notes.md"),
+            ("Ana - Work - Slack", "* Ana - Work - 2 new items - Slack"),
+        ] {
+            assert!(is_same_title(before, after), "{before} / {after}");
+        }
+        for (before, after) in [
+            ("Ana - Slack", "Luis - Slack"),
+            ("(2) team-1", "(2) team-2"),
+            ("Ana - 1 new item - Slack", "Luis - 1 new item - Slack"),
+            ("Ana", ""),
+        ] {
+            assert!(!is_same_title(before, after), "{before} / {after}");
+        }
+    }
+
+    #[test]
+    fn knows_terminals_by_name() {
+        for name in [
+            "XTerm",
+            "gnome-terminal-server",
+            "CASCADIA_HOSTING_WINDOW_CLASS",
+            "ConsoleWindowClass",
+            "org.wezfurlong.wezterm",
+            "foot",
+            "st",
+        ] {
+            assert!(super::is_terminal_name(name), "{name}");
+        }
+        for name in ["Slack", "discord", "Chrome_WidgetWin_1", "firefox", ""] {
+            assert!(!super::is_terminal_name(name), "{name}");
+        }
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn an_app_that_quit_is_no_place_to_paste() {
@@ -1083,7 +1269,9 @@ mod tests {
         use super::linux::{hyprland_window, niri_window, sway_window};
         use serde_json::{json, Value};
 
-        assert_eq!(niri_window(&json!({"id": 12, "title": "Chat"})), Some(12));
+        let id = |window: Option<super::linux::Window>| window.map(|window| window.id);
+        let chat = niri_window(&json!({"id": 12, "title": "Ana", "app_id": "chat"})).unwrap();
+        assert_eq!((chat.id, &*chat.title, &*chat.app), (12, "Ana", "chat"));
         assert_eq!(niri_window(&Value::Null), None);
 
         let windows = |focused: u64| {
@@ -1093,12 +1281,15 @@ mod tests {
                  "floating_nodes": [window(7)]},
             ]})
         };
-        assert_eq!(sway_window(&windows(6)), Some(6));
-        assert_eq!(sway_window(&windows(7)), Some(7));
+        assert_eq!(id(sway_window(&windows(6))), Some(6));
+        assert_eq!(id(sway_window(&windows(7))), Some(7));
         assert_eq!(sway_window(&windows(99)), None);
+        let x11 = json!({"id": 3, "focused": true, "name": "Ana", "app_id": null,
+            "window_properties": {"class": "Slack"}});
+        assert_eq!(sway_window(&x11).unwrap().app, "Slack");
 
         let window = json!({"address": "0x5a7f3c2b1d40", "mapped": true});
-        assert_eq!(hyprland_window(&window), Some(0x5a7f_3c2b_1d40));
+        assert_eq!(id(hyprland_window(&window)), Some(0x5a7f_3c2b_1d40));
         assert_eq!(hyprland_window(&json!({})), None);
     }
 

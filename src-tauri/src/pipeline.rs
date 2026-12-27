@@ -165,6 +165,10 @@ fn finish_recording(app: AppHandle) {
                 return;
             }
         };
+        let auto_submit = settings::Settings::load().auto_submit;
+        let title = auto_submit
+            .then(|| paste::window_title(*ctx.paste_target.lock()))
+            .flatten();
 
         if recording.pcm.duration_secs() < MIN_DURATION_SECS {
             skip_without_speech(&app_clone, &recording);
@@ -190,7 +194,7 @@ fn finish_recording(app: AppHandle) {
 
         let cleaned = ctx.cleaner.clean(&text);
         emit_cleanup_status(&app_clone);
-        // Before the paste, so the text is in History even if pasting fails.
+        // Before the paste, so the text is in History (unless it's off) even if pasting fails.
         save_dictation(recording.pcm, text.clone(), cleaned.clone());
 
         let target = ctx.paste_target.lock().take();
@@ -208,6 +212,10 @@ fn finish_recording(app: AppHandle) {
             Ok(outcome) => outcome,
             Err(e) => {
                 tracing::error!("paste: {:?}", e);
+                // With History off, this is the only place left to get the text from.
+                if paste::copy_dictation(&app_clone, &cleaned).is_ok() {
+                    hud_notice(&app_clone, COPIED_NOTICE);
+                }
                 set_state(&app_clone, AppState::Error);
                 reset_to_idle_soon(app_clone.clone());
                 return;
@@ -219,7 +227,7 @@ fn finish_recording(app: AppHandle) {
             tracing::info!("not where the dictation started any more; copied instead of pasted");
             notice = Some(COPIED_NOTICE);
         } else if settings::Settings::load().auto_submit {
-            if !auto_send(&app_clone, outcome, target) {
+            if !auto_send(&app_clone, outcome, target, title) {
                 notice = Some("Not sent");
             }
         } else {
@@ -244,12 +252,17 @@ fn finish_recording(app: AppHandle) {
 
 /// Press Enter after pasting, as chat apps expect. Not if the paste failed: that could
 /// send a half-written message or answer a question on screen. Returns whether it did.
-fn auto_send(app: &AppHandle, outcome: PasteOutcome, target: paste::Target) -> bool {
+fn auto_send(
+    app: &AppHandle,
+    outcome: PasteOutcome,
+    target: paste::Target,
+    title: Option<String>,
+) -> bool {
     if outcome == PasteOutcome::Failed {
         return false;
     }
     thread::sleep(Duration::from_millis(120));
-    paste::press_enter(app, target).unwrap_or_else(|e| {
+    paste::press_enter(app, target, title).unwrap_or_else(|e| {
         tracing::warn!("auto-submit enter failed: {:?}", e);
         false
     })
@@ -271,11 +284,19 @@ fn skip_without_speech(app: &AppHandle, recording: &Recording) {
     set_state(app, AppState::Idle);
 }
 
-/// Add a finished dictation to History in the background. Its audio is kept only
-/// when the user turned on "Keep recordings".
+/// Add a finished dictation to History in the background, unless History is off. Its audio
+/// is kept only when the user turned on "Keep recordings".
 fn save_dictation(pcm: PcmBuffer, text: String, cleaned: String) {
     thread::spawn(move || {
-        let audio_path = if settings::Settings::load().save_recordings {
+        let settings = settings::Settings::load();
+        if settings.history_days == Some(0) {
+            // A failed dictation that was retried stays until the next one.
+            if let Err(e) = history::prune(0) {
+                tracing::warn!("history cleanup failed: {:?}", e);
+            }
+            return;
+        }
+        let audio_path = if settings.save_recordings {
             save_recording(&pcm)
         } else {
             None
