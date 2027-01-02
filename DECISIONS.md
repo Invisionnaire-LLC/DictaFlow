@@ -156,7 +156,7 @@ History off, a failed dictation still stays until it is retried or deleted, beca
 in the recording. Once retried, it goes with the next dictation. If the paste itself fails, the text is
 copied. *By: Adrian, as part of the P1 fixes; the choices and exceptions by default, 2026-12-27.*
 
-**"Clear all" also empties the log**, and so does "Delete the application data" in the Windows
+**"Clear all" also deletes the statistics and empties the log**, and so does "Delete the application data" in the Windows
 uninstaller, along with everything else. An ordinary uninstall keeps the user's data. *By: Adrian, as
 part of the security check.*
 
@@ -168,6 +168,27 @@ recordings and files from older versions. *By: Adrian, as part of the P1 fixes, 
 
 **Data files are readable only by the user**, and a damaged file is backed up before it is replaced.
 A file that can't be read is never overwritten. *By: default.*
+
+### Statistics
+
+*By: Adrian asked for the statistics and the model test, 2026-12-27; how they work by default.*
+
+**Statistics are only numbers, kept for 90 days on this computer.** No text and no app names, unlike the
+first plan from November, which was never built. They are kept even with History off, because nothing in
+them says what was dictated.
+
+**A mistake is a misheard word the user fixed**, right after dictating or in History. Rewording,
+punctuation and capitals don't count. Many text boxes can't be read, so the page says how many
+dictations the number is based on. A mistake nobody fixes stays unknown, so it is a way to compare
+models and microphones, not a true error rate.
+
+**The wait ends when the text is sent to the app**, not when DictaFlow has checked that it arrived,
+which takes another 0.3 seconds that nobody notices. Times are shown as the typical one and the one that
+1 in 10 is slower than, because a single slow dictation would distort an average.
+
+**The model test uses a known text**, because only then is every mistake known. All models get the same
+recording, and the cloud service too if one is chosen. The texts have no numbers or names, which can be
+right in several ways. The hotkey does nothing during a test.
 
 ### Hotkey, clipboard and quitting
 

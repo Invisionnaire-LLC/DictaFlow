@@ -1,6 +1,6 @@
 use std::sync::mpsc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, Context, Result};
 use arboard::Clipboard;
@@ -30,9 +30,22 @@ pub enum PasteOutcome {
     Copied,
 }
 
-pub fn paste(app: &AppHandle, text: &str, target: Target) -> Result<PasteOutcome> {
+/// A paste that is over, and when the text was sent: checking whether it arrived takes longer.
+pub struct Pasted {
+    pub outcome: PasteOutcome,
+    pub at: Instant,
+}
+
+impl From<PasteOutcome> for Pasted {
+    fn from(outcome: PasteOutcome) -> Self {
+        let at = Instant::now();
+        Self { outcome, at }
+    }
+}
+
+pub fn paste(app: &AppHandle, text: &str, target: Target) -> Result<Pasted> {
     if text.is_empty() {
-        return Ok(PasteOutcome::Failed);
+        return Ok(PasteOutcome::Failed.into());
     }
     let text = text.to_string();
     on_main_thread(app, "paste", Duration::from_secs(10), move |app| {
@@ -229,10 +242,10 @@ pub fn field_texts(pid: i32) -> Vec<String> {
 }
 
 #[cfg(target_os = "macos")]
-fn paste_on_main(app: &AppHandle, text: &str, target_pid: Target) -> Result<PasteOutcome> {
+fn paste_on_main(app: &AppHandle, text: &str, target_pid: Target) -> Result<Pasted> {
     if macos::is_gone(target_pid) {
         copy_privately(app, text)?;
-        return Ok(PasteOutcome::Copied);
+        return Ok(PasteOutcome::Copied.into());
     }
     macos::ensure_target_active(target_pid);
 
@@ -253,15 +266,17 @@ fn paste_on_main(app: &AppHandle, text: &str, target_pid: Target) -> Result<Past
 
     thread::sleep(Duration::from_millis(30));
     macos::synth_paste_cgevent(target_pid).context("synth paste")?;
+    let mut at = Instant::now();
     thread::sleep(Duration::from_millis(250));
 
     let mut outcome = macos::measure_paste_outcome(text, before.as_deref(), target_pid);
     if should_type_fallback(outcome, is_terminal) {
         if target_pid.is_some_and(|pid| !macos::is_in_front(pid)) {
-            return Ok(PasteOutcome::Copied);
+            return Ok(PasteOutcome::Copied.into());
         }
         tracing::debug!("clipboard paste failed; trying direct typing");
         macos::type_text_directly(text).context("direct typing")?;
+        at = Instant::now();
         outcome = macos::measure_paste_outcome(text, before.as_deref(), target_pid);
         tracing::info!("paste via direct typing ({}, {:?})", text.len(), outcome);
     } else {
@@ -274,43 +289,45 @@ fn paste_on_main(app: &AppHandle, text: &str, target_pid: Target) -> Result<Past
     if is_terminal && outcome == PasteOutcome::Failed {
         outcome = PasteOutcome::Unverified;
     }
-    Ok(outcome)
+    Ok(Pasted { outcome, at })
 }
 
 /// No field verification off macOS, so the transcript stays on the clipboard (the
 /// previous contents are not restored).
 #[cfg(not(target_os = "macos"))]
-fn paste_on_main(app: &AppHandle, text: &str, target: Target) -> Result<PasteOutcome> {
+fn paste_on_main(app: &AppHandle, text: &str, target: Target) -> Result<Pasted> {
     if std::env::var_os("WAYLAND_DISPLAY").is_some() {
-        if let Ok(outcome) = paste_wayland(text, target) {
-            return Ok(outcome);
+        if let Ok(pasted) = paste_wayland(text, target) {
+            return Ok(pasted);
         }
     }
 
     copy_privately(app, text)?;
     thread::sleep(Duration::from_millis(30));
     if target_in_front() != target {
-        return Ok(PasteOutcome::Copied);
+        return Ok(PasteOutcome::Copied.into());
     }
     synth_paste_enigo().context("synth paste")?;
+    let pasted = PasteOutcome::Unverified.into();
     thread::sleep(Duration::from_millis(50));
     tracing::info!("paste via clipboard+ctrl+v ({})", text.len());
-    Ok(PasteOutcome::Unverified)
+    Ok(pasted)
 }
 
 #[cfg(not(target_os = "macos"))]
-fn paste_wayland(text: &str, target: Target) -> Result<PasteOutcome> {
+fn paste_wayland(text: &str, target: Target) -> Result<Pasted> {
     // Hidden from clipboard managers, which older versions of wl-copy can't do.
     wl_copy(&["--sensitive"], text).or_else(|_| wl_copy(&[], text))?;
 
     thread::sleep(Duration::from_millis(30));
     if target_in_front() != target {
-        return Ok(PasteOutcome::Copied);
+        return Ok(PasteOutcome::Copied.into());
     }
     synth_paste_wtype().context("wtype paste")?;
+    let pasted = PasteOutcome::Unverified.into();
     thread::sleep(Duration::from_millis(50));
     tracing::info!("paste via wl-copy+wtype ({})", text.len());
-    Ok(PasteOutcome::Unverified)
+    Ok(pasted)
 }
 
 #[cfg(not(target_os = "macos"))]

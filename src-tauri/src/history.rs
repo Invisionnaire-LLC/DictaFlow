@@ -28,7 +28,9 @@ pub struct HistoryEntry {
     pub error: Option<String>,
 }
 
+/// `id` comes from `new_id`.
 pub fn append(
+    id: String,
     raw: &str,
     cleaned: &str,
     duration_secs: f32,
@@ -36,7 +38,7 @@ pub fn append(
     error: Option<String>,
 ) -> Result<HistoryEntry> {
     let entry = HistoryEntry {
-        id: new_id(),
+        id,
         created_at: chrono::Local::now().to_rfc3339(),
         raw: raw.to_string(),
         cleaned: cleaned.to_string(),
@@ -305,7 +307,7 @@ fn history_path() -> Option<PathBuf> {
     Some(crate::fs_util::app_dir()?.join("history.json"))
 }
 
-fn new_id() -> String {
+pub fn new_id() -> String {
     let ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis())
@@ -320,6 +322,16 @@ mod tests {
     use std::sync::Mutex;
 
     static TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    fn append(
+        raw: &str,
+        cleaned: &str,
+        duration_secs: f32,
+        audio_path: Option<String>,
+        error: Option<String>,
+    ) -> Result<HistoryEntry> {
+        super::append(new_id(), raw, cleaned, duration_secs, audio_path, error)
+    }
 
     fn temp_history_dir(label: &str) -> PathBuf {
         std::env::temp_dir().join(format!(

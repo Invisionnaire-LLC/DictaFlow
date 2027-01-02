@@ -28,7 +28,7 @@ const STALL_TIMEOUT: Duration = Duration::from_secs(30);
 pub struct SpeechModel {
     /// Also how the choice is saved in the settings.
     pub file: &'static str,
-    name: &'static str,
+    pub name: &'static str,
     size: &'static str,
     #[serde(skip)]
     bytes: u64,
@@ -127,6 +127,11 @@ fn find(saved: Option<&str>) -> &'static SpeechModel {
         .unwrap_or(&MODELS[0])
 }
 
+/// The models that are on this computer.
+pub fn downloaded() -> impl Iterator<Item = &'static SpeechModel> {
+    MODELS.iter().filter(|model| model.is_downloaded())
+}
+
 fn chosen() -> &'static SpeechModel {
     find(Settings::load().speech_model.as_deref())
 }
@@ -188,7 +193,7 @@ fn switch_to(app: &AppHandle, model: &'static SpeechModel) -> Result<()> {
     if !model.is_downloaded() {
         // Until it is here, dictate with one that already is.
         if in_use(app).is_none() {
-            if let Some(other) = MODELS.iter().find(|other| other.is_downloaded()) {
+            if let Some(other) = downloaded().next() {
                 if let Err(e) = load(app, other) {
                     tracing::warn!("speech model {}: {e:?}", other.file);
                 }

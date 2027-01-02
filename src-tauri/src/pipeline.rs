@@ -13,9 +13,10 @@ use tauri::{AppHandle, Manager};
 use crate::audio::{self, PcmBuffer, Recording, MAX_DURATION_SECS, MIN_DURATION_SECS};
 use crate::paste::PasteOutcome;
 use crate::state::AppState;
+use crate::stats::{self, Dictation, Outcome};
 use crate::{
-    accessibility, asr, compact_hud, emit_cleanup_status, emit_hud, expand_hud, history,
-    hud_notice, live_transcript_enabled, paste, set_state, settings, AppContext,
+    accessibility, asr, compact_hud, dictionary, emit_cleanup_status, emit_hud, expand_hud,
+    history, hud_notice, live_transcript_enabled, paste, set_state, settings, AppContext,
 };
 
 const PARTIAL_MIN_SECS: f32 = 0.45;
@@ -146,6 +147,12 @@ fn finish_recording(app: AppHandle) {
         tracing::debug!("ignore finish while not recording");
         return;
     }
+    // The time since the last call, for the statistics.
+    let mut last = Instant::now();
+    let mut step_ms = move || {
+        let before = std::mem::replace(&mut last, Instant::now());
+        (last - before).as_millis() as u32
+    };
     let preview = stop_partial_transcription(&app);
     set_state(&app, AppState::Processing);
 
@@ -165,13 +172,22 @@ fn finish_recording(app: AppHandle) {
                 return;
             }
         };
+        let mut stat = Dictation {
+            id: history::new_id(),
+            at: chrono::Utc::now().timestamp(),
+            model: speech_engine(&ctx),
+            microphone: recording.microphone.clone(),
+            audio_ms: (recording.pcm.duration_secs() * 1000.0) as u32,
+            ending_ms: step_ms(),
+            ..Dictation::default()
+        };
         let auto_submit = settings::Settings::load().auto_submit;
         let title = auto_submit
             .then(|| paste::window_title(*ctx.paste_target.lock()))
             .flatten();
 
         if recording.pcm.duration_secs() < MIN_DURATION_SECS {
-            skip_without_speech(&app_clone, &recording);
+            skip_without_speech(&app_clone, &recording, stat);
             return;
         }
 
@@ -181,25 +197,43 @@ fn finish_recording(app: AppHandle) {
             Err(e) => {
                 tracing::error!("transcription: {:?}", e);
                 set_state(&app_clone, AppState::Error);
-                save_failed_dictation(app_clone.clone(), recording.pcm, e.to_string());
+                stat.outcome = Outcome::NotTranscribed;
+                save_failed_dictation(
+                    app_clone.clone(),
+                    stat.id.clone(),
+                    recording.pcm,
+                    e.to_string(),
+                );
+                stats::record(stat);
                 reset_to_idle_soon(app_clone.clone());
                 return;
             }
         };
 
         if text.trim().is_empty() {
-            skip_without_speech(&app_clone, &recording);
+            skip_without_speech(&app_clone, &recording, stat);
             return;
         }
 
+        stat.speech_ms = step_ms();
         let cleaned = ctx.cleaner.clean(&text);
+        stat.cleanup_ms = step_ms();
+        stat.count_text(&cleaned);
+        stat.corrected = dictionary::count_corrections(&text) as u32;
         emit_cleanup_status(&app_clone);
         // Before the paste, so the text is in History (unless it's off) even if pasting fails.
-        save_dictation(recording.pcm, text.clone(), cleaned.clone());
+        save_dictation(
+            stat.id.clone(),
+            recording.pcm,
+            text.clone(),
+            cleaned.clone(),
+        );
 
         let target = ctx.paste_target.lock().take();
         if !accessibility::can_paste_into(target) {
             tracing::error!("no permission to paste into this app; text copied instead");
+            stat.outcome = Outcome::NotPasted;
+            stats::record(stat);
             let _ = paste::copy_dictation(&app_clone, &cleaned);
             hud_notice(&app_clone, COPIED_NOTICE);
             accessibility::explain_once(&app_clone);
@@ -208,10 +242,13 @@ fn finish_recording(app: AppHandle) {
             return;
         }
 
-        let outcome = match paste::paste(&app_clone, &cleaned, target) {
-            Ok(outcome) => outcome,
+        let pasting = Instant::now();
+        let paste::Pasted { outcome, at } = match paste::paste(&app_clone, &cleaned, target) {
+            Ok(pasted) => pasted,
             Err(e) => {
                 tracing::error!("paste: {:?}", e);
+                stat.outcome = Outcome::NotPasted;
+                stats::record(stat);
                 // With History off, this is the only place left to get the text from.
                 if paste::copy_dictation(&app_clone, &cleaned).is_ok() {
                     hud_notice(&app_clone, COPIED_NOTICE);
@@ -221,6 +258,15 @@ fn finish_recording(app: AppHandle) {
                 return;
             }
         };
+
+        stat.paste_ms = (at - pasting).as_millis() as u32;
+        stat.outcome = match outcome {
+            PasteOutcome::Confirmed | PasteOutcome::Unverified => Outcome::Pasted,
+            PasteOutcome::Failed | PasteOutcome::Copied => Outcome::NotPasted,
+        };
+        #[cfg(target_os = "macos")]
+        let id = stat.id.clone();
+        stats::record(stat);
 
         let mut notice = None;
         if outcome == PasteOutcome::Copied {
@@ -232,7 +278,7 @@ fn finish_recording(app: AppHandle) {
             }
         } else {
             #[cfg(target_os = "macos")]
-            crate::learn::watch(&app_clone, &cleaned, target);
+            crate::learn::watch(&app_clone, &cleaned, target, id);
         }
 
         tracing::info!(
@@ -270,7 +316,7 @@ fn auto_send(
 
 /// End a dictation in which nothing was said. The logged level shows whether the
 /// silence threshold is too high for this microphone.
-fn skip_without_speech(app: &AppHandle, recording: &Recording) {
+fn skip_without_speech(app: &AppHandle, recording: &Recording, mut stat: Dictation) {
     tracing::info!(
         "no speech: recorded {:.2}s, kept {:.2}s, loudest level {:.4} (silence is {} or less)",
         recording.captured_secs,
@@ -280,13 +326,15 @@ fn skip_without_speech(app: &AppHandle, recording: &Recording) {
     );
     if recording.captured_secs >= NO_SPEECH_NOTICE_SECS {
         hud_notice(app, "No speech heard");
+        stat.outcome = Outcome::NoSpeech;
+        stats::record(stat);
     }
     set_state(app, AppState::Idle);
 }
 
 /// Add a finished dictation to History in the background, unless History is off. Its audio
 /// is kept only when the user turned on "Keep recordings".
-fn save_dictation(pcm: PcmBuffer, text: String, cleaned: String) {
+fn save_dictation(id: String, pcm: PcmBuffer, text: String, cleaned: String) {
     thread::spawn(move || {
         let settings = settings::Settings::load();
         if settings.history_days == Some(0) {
@@ -301,7 +349,8 @@ fn save_dictation(pcm: PcmBuffer, text: String, cleaned: String) {
         } else {
             None
         };
-        if let Err(e) = history::append(&text, &cleaned, pcm.duration_secs(), audio_path, None) {
+        if let Err(e) = history::append(id, &text, &cleaned, pcm.duration_secs(), audio_path, None)
+        {
             tracing::warn!("history append failed: {:?}", e);
         }
     });
@@ -309,12 +358,19 @@ fn save_dictation(pcm: PcmBuffer, text: String, cleaned: String) {
 
 /// Keep the audio of a dictation that could not be transcribed, so it can be retried
 /// from History.
-fn save_failed_dictation(app: AppHandle, pcm: PcmBuffer, error: String) {
+fn save_failed_dictation(app: AppHandle, id: String, pcm: PcmBuffer, error: String) {
     thread::spawn(move || {
         let Some(audio_path) = save_recording(&pcm) else {
             return;
         };
-        match history::append("", "", pcm.duration_secs(), Some(audio_path), Some(error)) {
+        match history::append(
+            id,
+            "",
+            "",
+            pcm.duration_secs(),
+            Some(audio_path),
+            Some(error),
+        ) {
             // The audio can be retried from History.
             Ok(_) => hud_notice(&app, "See History"),
             Err(e) => tracing::warn!("history append failed: {:?}", e),
@@ -355,6 +411,17 @@ pub(crate) fn retry_dictation(app: &AppHandle, id: &str) -> anyhow::Result<histo
 
 pub(crate) fn current_language_mode() -> settings::LanguageMode {
     settings::Settings::load().language_mode()
+}
+
+/// What turns speech into text at the moment, for the statistics.
+fn speech_engine(ctx: &AppContext) -> String {
+    let cloud = ctx.cloud.read();
+    if cloud.is_cloud() {
+        return cloud.label();
+    }
+    let transcriber = ctx.asr.lock();
+    let name = transcriber.as_ref().map(|loaded| loaded.model.name);
+    name.unwrap_or_default().to_string()
 }
 
 fn transcribe(

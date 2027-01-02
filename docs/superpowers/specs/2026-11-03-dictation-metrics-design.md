@@ -1,5 +1,8 @@
 # Dictation metrics / Report panel — design
 
+> **Not built this way.** Settings → Statistics replaced this plan on 2026-12-27: see
+> [DECISIONS.md](../../../DECISIONS.md), "Statistics".
+
 ## Intent
 
 Add a new **Report** section to the DictaFlow Settings window that surfaces

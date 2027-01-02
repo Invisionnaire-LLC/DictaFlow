@@ -86,6 +86,14 @@ local model can't translate). Switch from the menu bar or Settings.
 text, copy the cleaned or raw version, or delete them. In Settings you can have
 dictations expire after 30 days, 7 days or 1 day, or turn History off.
 
+### Statistics
+
+**Settings → Statistics** shows how long your text takes to appear and where
+that time goes, how often you had to fix a word, and what went wrong, for each
+speech model and microphone. **Test the models** compares the models directly:
+read a short text aloud once, and each one shows its mistakes and its speed.
+Only numbers are saved, for 90 days, on your computer.
+
 ## How it works
 
 ```
@@ -239,7 +247,7 @@ Both build from the same code, with Whisper on Vulkan:
 ### Where your data lives
 
 Everything is in one folder: settings, history, your vocabulary and
-corrections, the Whisper model, and any recordings. Audio is kept only for
+corrections, statistics, the Whisper model, and any recordings. Audio is kept only for
 dictations that failed, so you can retry them from History, unless you turn on
 **Keep the audio of every dictation** in Settings. It's deleted along with its
 History entry, or when you turn that off. The log never has your text in it and
@@ -251,9 +259,9 @@ stays under 1 MB.
 | Windows | `%LOCALAPPDATA%\DictaFlow` | `%LOCALAPPDATA%\DictaFlow\logs\app.log` |
 | Linux | `~/.local/share/DictaFlow` | `~/.local/share/DictaFlow/logs/app.log` |
 
-**Clear all** in History deletes every dictation, its audio and the log. To
-delete everything when you uninstall, tick **Delete the application data** on
-Windows, or delete the folders above on a Mac or Linux.
+**Clear all** in History deletes every dictation, its audio, the statistics and
+the log. To delete everything when you uninstall, tick **Delete the application
+data** on Windows, or delete the folders above on a Mac or Linux.
 
 ## Development
 
@@ -262,7 +270,7 @@ In `src-tauri`:
 | Command | What it does |
 |---------|--------------|
 | `cargo run` | Runs DictaFlow from the repo. |
-| `cargo test` | The unit tests: audio DSP, cleanup rules, dictionary, paste checks, history, settings. |
+| `cargo test` | The unit tests: audio DSP, cleanup rules, dictionary, paste checks, history, statistics, settings. |
 | `cargo clippy --all-targets -- -D warnings` | The lint, along with `cargo fmt --check`. Both must pass before a commit. |
 | `cargo tauri build --bundles app` | Builds `DictaFlow.app` (needs `cargo install tauri-cli --version "^2.0"`). |
 | `../scripts/release-macos.sh` | A signed (and, with Developer ID, notarized) release build. |
@@ -279,7 +287,7 @@ src-tauri/src/   main.rs (tray, HUD, Settings commands), pipeline.rs (hotkey →
                  record → transcribe → clean → paste), audio.rs, asr.rs (Whisper),
                  cloud_asr.rs (Groq/OpenAI), cleanup/ (rules, Ollama, LM Studio),
                  paste.rs, accessibility.rs, dictionary.rs, history.rs, settings.rs, secrets.rs,
-                 updater.rs
+                 stats.rs, model_test.rs, updater.rs
 dist/            the HUD, Settings, History, Update and About windows; common.js
 scripts/         signing, notarization and release tooling
 docs/            privacy policy, Windows build notes

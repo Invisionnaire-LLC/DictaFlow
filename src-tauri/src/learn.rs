@@ -183,6 +183,28 @@ fn compare(old: &[Word], new: &[Word], dictated: &Range<usize>) -> Option<Compar
     Some(result)
 }
 
+/// How many misheard words were fixed. A capital more or less is editing, unless it is
+/// inside, as in "GitHub".
+fn count_fixes(old: &[Word], new: &[Word], dictated: &Range<usize>) -> usize {
+    let Some(comparison) = compare(old, new, dictated) else {
+        return 0;
+    };
+    comparison
+        .changed
+        .into_iter()
+        .map(|(from, to)| (&old[from], &new[to]))
+        .filter(|(from, to)| {
+            from.len() != to.len() || letters(from) != letters(to) || has_inner_capital(&joined(to))
+        })
+        .count()
+}
+
+/// How many misheard words an edit in History fixed.
+pub fn fixes_in_edit(before: &str, after: &str) -> usize {
+    let (old, new) = (words(before), words(after));
+    count_fixes(&old, &new, &(0..old.len()))
+}
+
 fn joined(words: &[Word]) -> String {
     let texts: Vec<&str> = words.iter().map(|w| w.text.as_str()).collect();
     texts.join(" ")
@@ -382,7 +404,7 @@ mod watching {
     use tauri::AppHandle;
 
     use super::*;
-    use crate::{current_state, hud_learned, hud_notice, paste, state::AppState};
+    use crate::{current_state, hud_learned, hud_notice, paste, state::AppState, stats};
 
     const WATCH_FOR: Duration = Duration::from_secs(60);
     const LOOK_EVERY: Duration = Duration::from_millis(400);
@@ -398,14 +420,19 @@ mod watching {
     static ANNOUNCED: Mutex<(Vec<Fix>, Option<i32>)> = Mutex::new((Vec::new(), None));
 
     /// Watch the text box `text` was just pasted into, and learn from fixes made there.
-    pub fn watch(app: &AppHandle, text: &str, pid: Option<i32>) {
+    /// `dictation` is its id in the statistics.
+    pub fn watch(app: &AppHandle, text: &str, pid: Option<i32>, dictation: String) {
         let id = WATCH.fetch_add(1, Ordering::SeqCst) + 1;
         let Some(pid) = pid else { return };
         if !enabled() || paste::is_terminal(pid) {
             return;
         }
         let (app, pasted) = (app.clone(), words(text));
-        thread::spawn(move || run(&app, &pasted, pid, id));
+        thread::spawn(move || {
+            if let Some(fixed) = run(&app, &pasted, pid, id) {
+                stats::checked(&dictation, fixed);
+            }
+        });
     }
 
     /// A new dictation is starting: take what was fixed so far, and stop looking.
@@ -420,7 +447,8 @@ mod watching {
             .collect()
     }
 
-    fn run(app: &AppHandle, pasted: &[Word], pid: i32, id: u64) {
+    /// Returns how many misheard words were fixed, or `None` if the text can't be read.
+    fn run(app: &AppHandle, pasted: &[Word], pid: i32, id: u64) -> Option<usize> {
         // Some apps take a moment to report the pasted text.
         let Some((before, dictated)) = (0..5).find_map(|_| {
             thread::sleep(Duration::from_millis(150));
@@ -429,7 +457,7 @@ mod watching {
                 .find_map(|field| position_of(pasted, &field).map(|range| (field, range)))
         }) else {
             tracing::debug!("learned words: this text box can't be read");
-            return;
+            return None;
         };
 
         let started = Instant::now();
@@ -463,7 +491,7 @@ mod watching {
                 learned = update(app, learned, now, pid);
             }
             if over {
-                return;
+                return Some(count_fixes(&before, &latest, &dictated));
             }
         }
     }
@@ -550,6 +578,20 @@ mod tests {
 
     fn one(heard: &str, word: &str, common: bool) -> Vec<(String, String, bool)> {
         vec![(heard.into(), word.into(), common)]
+    }
+
+    #[test]
+    fn counts_misheard_words_but_not_editing() {
+        let fixed = |before: &str, after: &str| fixes_in_edit(before, after);
+        assert_eq!(fixed("send it to numb pie", "send it to numpy"), 1);
+        assert_eq!(
+            fixed("open git hub and code forge", "open GitHub and CodeForge"),
+            2
+        );
+        assert_eq!(fixed("open github now", "open GitHub now"), 1);
+        assert_eq!(fixed("then send it", "Then send it, please."), 0);
+        assert_eq!(fixed("send it on Friday", "send it on Sunday or never"), 0);
+        assert_eq!(fixed("", "new text"), 0);
     }
 
     #[test]

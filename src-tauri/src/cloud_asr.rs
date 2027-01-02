@@ -146,6 +146,15 @@ impl CloudTranscriber {
         }
     }
 
+    /// The engine and its model, for people.
+    pub fn label(&self) -> String {
+        let engine = match self.backend {
+            Backend::Groq => "Groq",
+            _ => "OpenAI",
+        };
+        format!("{engine} {}", self.resolved_model())
+    }
+
     /// The raw user override (may be empty).
     pub fn model_override(&self) -> &str {
         &self.model

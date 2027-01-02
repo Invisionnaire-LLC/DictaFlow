@@ -14,12 +14,14 @@ mod learn;
 mod log_file;
 mod login_item;
 mod main_thread;
+mod model_test;
 mod paste;
 mod pipeline;
 mod secrets;
 mod settings;
 mod speech_model;
 mod state;
+mod stats;
 mod updater;
 
 use std::fs::{File, OpenOptions};
@@ -376,6 +378,9 @@ fn spawn_history_cleanup() {
 }
 
 fn prune_history(days: Option<u32>) {
+    if let Err(e) = stats::prune() {
+        tracing::warn!("old statistics kept: {:?}", e);
+    }
     match days.map(history::prune) {
         None | Some(Ok(0)) => {}
         Some(Ok(n)) => tracing::info!("removed {n} dictations from history"),
@@ -432,6 +437,12 @@ fn main() {
             set_save_recordings,
             get_history_days,
             set_history_days,
+            stats::get_stats,
+            stats::clear_stats,
+            model_test::get_model_test,
+            model_test::start_model_test,
+            model_test::finish_model_test,
+            model_test::cancel_model_test,
             get_vocabulary,
             set_vocabulary,
             get_launch_at_login,
@@ -1020,6 +1031,7 @@ fn auxiliary_window(
     }
 
     let app_for_close = app.clone();
+    let is_settings = label == "settings";
     let window = WebviewWindowBuilder::new(app, label, WebviewUrl::App(url.into()))
         .title(title)
         .inner_size(width, height)
@@ -1037,6 +1049,11 @@ fn auxiliary_window(
             WindowEvent::CloseRequested { .. } | WindowEvent::Destroyed
         ) {
             restore_menu_bar_activation_policy(&app_for_close);
+        }
+        if is_settings && matches!(event, WindowEvent::Destroyed) {
+            // The page can't end its model test any more.
+            let app = app_for_close.clone();
+            std::thread::spawn(move || model_test::cancel(&app));
         }
     });
 
@@ -1629,6 +1646,7 @@ async fn delete_history_entry(id: String) -> Result<bool, String> {
 async fn clear_history() -> Result<(), String> {
     blocking(|| {
         history::clear_all().map_err(|e| e.to_string())?;
+        stats::clear().map_err(|e| e.to_string())?;
         log_file::clear().map_err(|e| format!("could not clear the log: {e}"))
     })
     .await?
@@ -1650,7 +1668,10 @@ async fn update_history_entry(
         return Err("text cannot be empty".into());
     }
     blocking(move || match history::update_cleaned(&id, &cleaned) {
-        Ok(Some(before)) => Ok(learn::from_edit(&app, &before, &cleaned)),
+        Ok(Some(before)) => {
+            stats::checked(&id, learn::fixes_in_edit(&before, &cleaned));
+            Ok(learn::from_edit(&app, &before, &cleaned))
+        }
         Ok(None) => Err("history entry not found".into()),
         Err(e) => Err(e.to_string()),
     })
@@ -1672,23 +1693,28 @@ fn set_learn_words(enabled: bool) -> Result<bool, String> {
 struct LearnedWord {
     heard: String,
     word: String,
+    /// How often the user fixed it.
+    times: u32,
     /// Replaced automatically, not just hinted.
     replaces: bool,
 }
 
 #[tauri::command]
 async fn list_learned() -> Result<Vec<LearnedWord>, String> {
-    blocking(|| {
-        dictionary::list_learned()
-            .into_iter()
-            .map(|l| LearnedWord {
-                replaces: l.replaces(),
-                heard: l.heard,
-                word: l.word,
-            })
-            .collect()
-    })
-    .await
+    blocking(learned_words).await
+}
+
+/// Newest first.
+fn learned_words() -> Vec<LearnedWord> {
+    dictionary::list_learned()
+        .into_iter()
+        .map(|l| LearnedWord {
+            replaces: l.replaces(),
+            times: l.times,
+            heard: l.heard,
+            word: l.word,
+        })
+        .collect()
 }
 
 #[tauri::command]

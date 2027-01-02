@@ -39,6 +39,7 @@ pub struct Recording {
     pub captured_secs: f32,
     /// RMS level of the loudest 25 ms, to compare against `SILENCE_RMS`.
     pub loudest: f32,
+    pub microphone: String,
 }
 
 /// Live-preview view of an in-progress recording.
@@ -131,6 +132,7 @@ struct ActiveStream {
     sample_rate: u32,
     channels: u16,
     max_samples: usize,
+    microphone: String,
 }
 
 impl Drop for ActiveStream {
@@ -149,6 +151,7 @@ struct Captured {
     samples: Vec<f32>,
     sample_rate: u32,
     channels: u16,
+    microphone: String,
 }
 
 /// Keep recording a moment after the hotkey. Sound arrives late, most of all from Bluetooth
@@ -173,7 +176,7 @@ fn ends_quietly(active: &ActiveStream) -> bool {
 
 /// Stop the input stream, take the captured samples, and release the device
 /// *before* any DSP runs, so the microphone is freed immediately.
-fn release_stream(active: ActiveStream) -> Captured {
+fn release_stream(mut active: ActiveStream) -> Captured {
     if let Err(e) = active.stream.pause() {
         tracing::warn!("audio stream pause failed: {}", e);
     }
@@ -189,12 +192,14 @@ fn release_stream(active: ActiveStream) -> Captured {
     }
     let sample_rate = active.sample_rate;
     let channels = active.channels;
+    let microphone = std::mem::take(&mut active.microphone);
     drop(active);
     tracing::debug!("audio input stream released");
     Captured {
         samples,
         sample_rate,
         channels,
+        microphone,
     }
 }
 
@@ -322,10 +327,11 @@ fn build_stream(level_tx: mpsc::Sender<f32>, device_name: Option<&str>) -> Resul
     let sample_rate = config.sample_rate().0;
     let channels = config.channels();
     let sample_format = config.sample_format();
+    let microphone = device.name().unwrap_or_default();
 
     tracing::info!(
         "audio device: {:?}  rate: {}  channels: {}  format: {:?}",
-        device.name().unwrap_or_default(),
+        microphone,
         sample_rate,
         channels,
         sample_format
@@ -358,6 +364,7 @@ fn build_stream(level_tx: mpsc::Sender<f32>, device_name: Option<&str>) -> Resul
         sample_rate,
         channels,
         max_samples,
+        microphone,
     })
 }
 
@@ -402,6 +409,7 @@ fn finalize(captured: Captured) -> Result<Recording> {
         samples,
         sample_rate,
         channels,
+        microphone,
     } = captured;
 
     if samples.is_empty() {
@@ -426,6 +434,7 @@ fn finalize(captured: Captured) -> Result<Recording> {
         },
         captured_secs: conditioned.len() as f32 / TARGET_SAMPLE_RATE as f32,
         loudest: loudest_window(&conditioned, TARGET_SAMPLE_RATE),
+        microphone,
     })
 }
 
@@ -742,6 +751,7 @@ mod tests {
             samples,
             sample_rate: 16_000,
             channels: 1,
+            microphone: String::new(),
         })
         .unwrap();
         assert!(recording.pcm.samples.is_empty());

@@ -1,6 +1,6 @@
 # DictaFlow Privacy Policy
 
-**Last updated:** December 26, 2026
+**Last updated:** December 27, 2026
 
 Invisionnaire ("we", "us") built DictaFlow as a local-first dictation app for macOS, Windows and Linux. This policy explains what data the app handles and how.
 
@@ -31,6 +31,7 @@ It may store the following:
 | Vocabulary | Words and corrections you add, and words learned from your fixes |
 | Dictation history | Past transcriptions (local search), up to the last 500 |
 | Recordings | Audio of dictations that failed to transcribe, kept so you can retry them, or of every dictation if you turn that on in Settings (`recordings/`). Deleted with the history entry, or when you turn that off |
+| Statistics | Numbers about each dictation of the last 90 days: when it was, how long each step took, how many words it had and how many you fixed, whether it worked, and the speech model and microphone used. It doesn't include what you said or which app you were using. The result of your last model test, in which you read a given text aloud, is kept too |
 | Log | Technical events that help find problems: when you dictated, for how long, with which microphone, and what went wrong. It doesn't include what you said or which app you were using. Only the newest part is kept, up to 1 MB |
 | Cloud API key | Stored when you use Groq/OpenAI: in the Keychain on macOS, in the app's settings file on Windows and Linux |
 
@@ -38,7 +39,7 @@ We do not sync this data to Invisionnaire servers.
 
 ### Deleting your data
 
-- **Clear all** in History deletes every dictation, its audio and the log.
+- **Clear all** in History deletes every dictation, its audio, the statistics and the log. **Delete statistics** in Settings deletes only the statistics.
 - **On Windows**, tick "Delete the application data" when you uninstall DictaFlow, and everything above is deleted with it.
 - **On macOS and Linux**, quit DictaFlow and delete the folders above. On macOS, a saved API key is in Keychain Access under `com.invisionnaire.dictaflow`.
 

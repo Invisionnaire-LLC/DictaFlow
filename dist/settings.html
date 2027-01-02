@@ -478,6 +478,144 @@
       justify-content: flex-end;
       background: var(--bg);
     }
+
+    .stat-tiles {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+      gap: 12px;
+      margin-bottom: 12px;
+    }
+
+    #panel-statistics .msg:empty { display: none; }
+    #statNumbers > .card:last-child { margin-bottom: 12px; }
+
+    .stat-tile { margin: 0; }
+    .stat-tile .card-title { margin-bottom: 6px; }
+    .stat-tile .hint { margin: 4px 0 0; }
+
+    .stat-value {
+      font-size: 22px;
+      font-weight: 650;
+      letter-spacing: -0.02em;
+    }
+
+    .stat-bar {
+      display: flex;
+      gap: 2px;
+      height: 16px;
+      border-radius: 4px;
+      overflow: hidden;
+    }
+
+    .stat-bar span { min-width: 3px; }
+
+    .stat-legend {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px 18px;
+      margin: 12px 0 0;
+      padding: 0;
+      list-style: none;
+      font-size: 12px;
+      color: var(--muted);
+    }
+
+    .stat-legend b { color: var(--text); font-weight: 600; }
+
+    .stat-swatch {
+      display: inline-block;
+      width: 9px;
+      height: 9px;
+      margin-right: 6px;
+      border-radius: 2px;
+    }
+
+    .stat-scroll { overflow-x: auto; }
+
+    .stat-table {
+      width: 100%;
+      min-width: 500px;
+      border-collapse: collapse;
+      font-size: 12px;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .stat-table th, .stat-table td {
+      padding: 8px 0 8px 12px;
+      border-top: 1px solid var(--border-soft);
+      text-align: right;
+      vertical-align: top;
+      font-weight: 500;
+    }
+
+    .stat-table thead th {
+      padding-top: 0;
+      border-top: 0;
+      font-size: 11px;
+      color: var(--muted);
+      vertical-align: bottom;
+    }
+
+    .stat-table th:first-child {
+      width: 34%;
+      padding-left: 0;
+      text-align: left;
+      overflow-wrap: anywhere;
+    }
+
+    .stat-sub {
+      display: block;
+      margin-top: 2px;
+      font-size: 11px;
+      font-weight: 400;
+      color: var(--muted);
+    }
+
+    .stat-table td .stat-sub { white-space: nowrap; }
+
+    .stat-list {
+      margin: 0;
+      padding: 0;
+      list-style: none;
+      font-size: 12px;
+      line-height: 1.45;
+      overflow-wrap: anywhere;
+    }
+
+    .stat-list li + li { margin-top: 8px; }
+
+    .stat-passage {
+      margin: 0 0 12px;
+      padding: 12px 14px;
+      background: #17171b;
+      border: 1px solid var(--border-soft);
+      border-radius: var(--radius-sm);
+      font-size: 14px;
+      line-height: 1.6;
+    }
+
+    .stat-results {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+      gap: 10px;
+      align-items: start;
+    }
+
+    .stat-result {
+      padding: 12px;
+      background: var(--surface-raised);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      font-size: 12px;
+      line-height: 1.45;
+      overflow-wrap: anywhere;
+    }
+
+    .stat-result.best { border-color: rgba(129, 199, 132, 0.5); }
+    .stat-result .best-mark { float: right; margin-left: 8px; color: var(--success); }
+    .stat-result .stat-value { margin-top: 6px; }
+    .stat-result .stat-list { margin-top: 10px; max-height: 180px; overflow-y: auto; }
+    .stat-result .stat-list li + li { margin-top: 4px; }
   </style>
 </head>
 <body>
@@ -498,6 +636,9 @@
       </button>
       <button id="nav-vocabulary" class="nav-btn" type="button" data-panel="vocabulary">
         <span class="nav-icon" aria-hidden="true">Aa</span> Vocabulary
+      </button>
+      <button id="nav-statistics" class="nav-btn" type="button" data-panel="statistics">
+        <span class="nav-icon" aria-hidden="true">▤</span> Statistics
       </button>
       <button id="nav-startup" class="nav-btn" type="button" data-panel="startup">
         <span class="nav-icon" aria-hidden="true">⚙</span> Startup
@@ -793,6 +934,95 @@
         </div>
       </section>
 
+      <section id="panel-statistics" class="panel" aria-labelledby="nav-statistics">
+        <header class="panel-head">
+          <h2>Statistics</h2>
+          <p>How fast DictaFlow writes down what you say, and how often you had to fix it.</p>
+        </header>
+
+        <div class="card">
+          <div class="field">
+            <label for="statDays">Period</label>
+            <select id="statDays" class="control">
+              <option value="1">Today</option>
+              <option value="7" selected>Last 7 days</option>
+              <option value="90">Last 90 days</option>
+            </select>
+          </div>
+          <div id="statMsg" class="msg" role="status"></div>
+        </div>
+
+        <div id="statEmpty" class="card" hidden>
+          <div class="dict-empty">No dictations in this period yet. Dictate something, or choose a longer period.</div>
+        </div>
+
+        <div id="statNumbers" hidden>
+          <div id="statTiles" class="stat-tiles"></div>
+
+          <div id="statStepsCard" class="card">
+            <div class="card-title">Where the time goes</div>
+            <div id="statBar" class="stat-bar" aria-hidden="true"></div>
+            <ul id="statLegend" class="stat-legend"></ul>
+          </div>
+
+          <div class="card">
+            <div class="card-title">Compare models</div>
+            <div id="statModels" class="stat-scroll" tabindex="0" role="region" aria-label="Compare models"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-title">Compare microphones</div>
+            <div id="statMicrophones" class="stat-scroll" tabindex="0" role="region" aria-label="Compare microphones"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-title">Problems</div>
+            <ul id="statProblems" class="stat-list"></ul>
+          </div>
+        </div>
+
+        <div id="statLearnedCard" class="card" hidden>
+          <div class="card-title">Often misheard</div>
+          <p id="statCorrected" class="hint" style="margin-top:0;margin-bottom:12px"></p>
+          <div id="statLearned" class="dict-list"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-title">Test the models</div>
+          <p class="hint" style="margin-top:0;margin-bottom:12px">
+            Read this text aloud once. Every speech model on this computer writes it down,
+            and you see which one makes fewer mistakes.
+          </p>
+          <p id="testHint" class="hint" style="margin-top:0;margin-bottom:12px" hidden></p>
+          <div class="field">
+            <label for="testPassage">Language of the text</label>
+            <select id="testPassage" class="control"></select>
+          </div>
+          <p id="testText" class="stat-passage"></p>
+          <div class="btn-row">
+            <button id="testStart" class="primary" type="button" disabled>Start reading</button>
+            <button id="testCancel" type="button" hidden>Cancel</button>
+          </div>
+          <div id="testMsg" class="msg" role="status"></div>
+          <div id="testResult" hidden>
+            <p id="testWhen" class="hint" style="margin-bottom:10px"></p>
+            <div id="testModels" class="stat-results"></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-title">Your privacy</div>
+          <p class="hint" style="margin-top:0">
+            Statistics are only numbers, such as times and word counts, never what you said.
+            They stay on this computer for 90 days. The last model test is kept with them.
+          </p>
+          <div class="btn-row">
+            <button id="statClear" type="button">Delete statistics</button>
+          </div>
+          <div id="statClearMsg" class="msg" role="status"></div>
+        </div>
+      </section>
+
       <section id="panel-startup" class="panel" aria-labelledby="nav-startup">
         <header class="panel-head">
           <h2>Startup</h2>
@@ -864,5 +1094,6 @@
 
   <script src="common.js"></script>
   <script src="settings.js"></script>
+  <script src="statistics.js"></script>
 </body>
 </html>

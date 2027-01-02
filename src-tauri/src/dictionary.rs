@@ -238,23 +238,36 @@ impl DictionaryFile {
 }
 
 pub fn apply_replacements(text: &str) -> String {
+    with_replacements(|replacements| {
+        let mut out = text.to_string();
+        for rep in replacements {
+            // `replace_all` only allocates when the rule actually matches.
+            if let Cow::Owned(replaced) = rep.re.replace_all(&out, NoExpand(&rep.to)) {
+                out = replaced;
+            }
+        }
+        out
+    })
+}
+
+/// How many words `apply_replacements` corrects in a text.
+pub fn count_corrections(text: &str) -> usize {
+    with_replacements(|replacements| {
+        replacements
+            .iter()
+            .flat_map(|rep| rep.re.find_iter(text).filter(|m| m.as_str() != rep.to))
+            .count()
+    })
+}
+
+fn with_replacements<T>(work: impl FnOnce(&[CompiledReplacement]) -> T) -> T {
     let generation = DICT_GEN.load(Ordering::Acquire);
     let mut cache = REGEX_CACHE.lock();
     if cache.0 != generation {
         cache.1 = compile_replacements(&DICT.lock());
         cache.0 = generation;
     }
-    if cache.1.is_empty() {
-        return text.to_string();
-    }
-    let mut out = text.to_string();
-    for rep in &cache.1 {
-        // `replace_all` only allocates when the rule actually matches.
-        if let Cow::Owned(replaced) = rep.re.replace_all(&out, NoExpand(&rep.to)) {
-            out = replaced;
-        }
-    }
-    out
+    work(&cache.1)
 }
 
 pub fn add_replacement(from: &str, to: &str) -> Result<()> {

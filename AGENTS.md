@@ -45,6 +45,7 @@ Es un **menu-bar agent**: `LSUIElement = true`, no aparece en el Dock. La versi�
 ```
 dist/                    UI del WebView (HTML + JS plano en archivos aparte, sin framework)
   settings.html/.js      Panel de Settings (transcription, idioma, vocabulary, Ollama, HUD, permisos)
+  statistics.js          Página Statistics de Settings: números por modelo y micrófono + prueba de modelos
   hud.html/.js           Pastilla flotante (estado + waveform; estilos classic/notch/cursor)
   history.html/.js       Historial de dictados + edición/aprendizaje
   about.html/.js         About + logo Invisionnaire
@@ -77,6 +78,8 @@ src-tauri/
       lmstudio.rs        Cliente LM Studio: /v1/chat/completions y /v1/models
     settings.rs          Persistencia de settings (JSON, cache en memoria) + LanguageMode
     history.rs           Historial de dictados (history.json, máx. 500; `history_days` lo hace caducar o lo apaga)
+    stats.rs             Estadísticas (stats.jsonl, 90 días): solo números, nunca texto dictado ni apps
+    model_test.rs        Prueba de modelos: se lee un texto conocido y cada modelo lo transcribe (model-test.json)
     log_file.rs          El log (app.log): máx. 1 MB, solo lo lee el usuario. Nunca registres texto dictado ni apps
     fs_util.rs           Carpeta de datos, escritura atómica, file lock, backup de JSON corrupto
     updater.rs           Actualizaciones (solo macOS): buscar, ofrecer, descargar, instalar y reabrir
@@ -111,6 +114,8 @@ DECISIONS.md             Por qué la app funciona así; leer antes de cambiar un
   `get_save_recordings`, `set_save_recordings`, `get_history_days`, `set_history_days`
 - Historial: `search_history`, `delete_history_entry`, `clear_history`, `update_history_entry`,
   `retry_history_entry`, `copy_text`
+- Estadísticas: `get_stats`, `clear_stats`, `get_model_test`, `start_model_test`, `finish_model_test`,
+  `cancel_model_test`
 - Permisos: `check_accessibility`, `prompt_accessibility`, `open_accessibility_settings`,
   `open_microphone_settings`
 - Login/varios: `get_launch_at_login`, `set_launch_at_login`,
@@ -159,7 +164,7 @@ Desde `src-tauri/`:
 cargo fmt --check
 cargo check
 cargo clippy --all-targets -- -D warnings   # los warnings cuentan como errores
-cargo test                                  # ~140 tests; nunca tocan los datos reales
+cargo test                                  # ~180 tests; nunca tocan los datos reales
 cargo tauri build                    # produce el .app
 ```
 El bundle queda en `src-tauri/target/release/bundle/macos/DictaFlow.app`

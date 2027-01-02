@@ -24,6 +24,7 @@ DictaFlow is a local-first dictation app. The things it is trusted with, and how
 | **Network** | Cloud transcription goes over HTTPS straight from Rust (`reqwest`), never from the webview. The cleanup LLM is an Ollama or LM Studio server on this computer by default, and Settings asks before using one that isn't. Dictated text never goes through a web proxy unencrypted, and redirects are not followed. |
 | **Clipboard** | Pasted dictations are marked as private for clipboard managers and history, and are not shared with your other devices. One left there for you to paste is cleared after five minutes (except on Wayland). |
 | **Log** | No dictated text and no names of the apps you dictate into. At most 1 MB, readable only by you. |
+| **Statistics** | Numbers only, for 90 days: no dictated text and no names of the apps you dictate into. Never sent anywhere. |
 | **Webview** | Strict CSP (no remote scripts or connections) and minimal Tauri capabilities. Transcribed text is escaped or set as text, never injected as HTML. |
 | **Other apps** | Accessibility (macOS) is used only to paste at the cursor, to read the focused field to confirm the paste, and to learn the words you fix there afterwards, which you can turn off. |
 | **Telemetry** | None: no analytics, crash reporting, or tracking SDKs. |
